@@ -5,10 +5,25 @@ import Foundation
 import CoreMotion
 #endif
 
+/// Snapshot of relative orientation and elevation change captured when a move settles.
+public struct MotionSettledContext: Sendable, Equatable {
+    public let yawDeltaDeg: Double
+    public let pitchDeg: Double?
+    public let altitudeDeltaM: Double?
+
+    public init(yawDeltaDeg: Double, pitchDeg: Double?, altitudeDeltaM: Double?) {
+        self.yawDeltaDeg = yawDeltaDeg
+        self.pitchDeg = pitchDeg
+        self.altitudeDeltaM = altitudeDeltaM
+    }
+}
+
 /// CoreMotion wrapper around the pure `MotionStateMachine`.
 ///
 /// Uses `xArbitraryZVertical` (pure gyro + accelerometer, no magnetometer) at 25 Hz
 /// so magnetic interference from MacBook speakers/laptop magnets never corrupts yaw delta.
+/// Also computes orientation-independent screen tilt (`pitchDeg` from gravity Z) and
+/// optionally tracks relative elevation change (`CMAltimeter`) to distinguish above vs below Mac.
 @MainActor
 public final class MotionTrigger: ObservableObject {
     public static let defaultSampleRateHz: Double = 25.0
@@ -16,19 +31,26 @@ public final class MotionTrigger: ObservableObject {
     @Published public private(set) var isRunning = false
     @Published public private(set) var state: MotionState = .idle
     @Published public private(set) var yawDeltaDeg: Double = 0.0
+    @Published public private(set) var pitchDeg: Double?
+    @Published public private(set) var altitudeDeltaM: Double?
     @Published public private(set) var linearAccelG: Double = 0.0
     @Published public private(set) var gyroRadPerSec: Double = 0.0
     @Published public private(set) var cooldownRemaining: TimeInterval = 0.0
     @Published public private(set) var isHardwareAvailable = false
+    @Published public private(set) var isBarometerAvailable = false
     @Published public private(set) var statusMessage: String?
 
     /// Invoked on the main actor when the device finishes moving and settles for `settleDuration`.
     public var onSettledTrigger: ((Double) -> Void)?
+    /// Extended callback including screen tilt (`pitchDeg`) and barometer delta (`altitudeDeltaM`).
+    public var onSettledContext: ((MotionSettledContext) -> Void)?
 
     private var machine: MotionStateMachine
+    private var latestAltitudeM: Double?
 
     #if canImport(CoreMotion) && !os(macOS)
     private let motionManager = CMMotionManager()
+    private let altimeter = CMAltimeter()
     private let queue: OperationQueue = {
         let queue = OperationQueue()
         queue.name = "com.ultrasidecar.motion"
@@ -42,14 +64,17 @@ public final class MotionTrigger: ObservableObject {
         self.machine = MotionStateMachine(config: config)
         #if canImport(CoreMotion) && !os(macOS)
         self.isHardwareAvailable = motionManager.isDeviceMotionAvailable
+        self.isBarometerAvailable = CMAltimeter.isRelativeAltitudeAvailable()
         #else
         self.isHardwareAvailable = false
+        self.isBarometerAvailable = false
         #endif
     }
 
     public func start() {
         guard !isRunning else { return }
         machine.reset()
+        latestAltitudeM = nil
         applyResetPublishedState()
 
         #if canImport(CoreMotion) && !os(macOS)
@@ -61,6 +86,19 @@ public final class MotionTrigger: ObservableObject {
 
         isHardwareAvailable = true
         statusMessage = nil
+
+        if CMAltimeter.isRelativeAltitudeAvailable() {
+            isBarometerAvailable = true
+            altimeter.startRelativeAltitudeUpdates(to: queue) { [weak self] data, _ in
+                guard let altitude = data?.relativeAltitude.doubleValue, altitude.isFinite else { return }
+                Task { @MainActor [weak self] in
+                    self?.latestAltitudeM = altitude
+                }
+            }
+        } else {
+            isBarometerAvailable = false
+        }
+
         motionManager.deviceMotionUpdateInterval = 1.0 / Self.defaultSampleRateHz
         motionManager.startDeviceMotionUpdates(
             using: .xArbitraryZVertical,
@@ -75,19 +113,35 @@ public final class MotionTrigger: ObservableObject {
             }
             guard let motion else { return }
 
-            let sample = IMUSample(
-                timestamp: motion.timestamp,
-                userAccelX: motion.userAcceleration.x,
-                userAccelY: motion.userAcceleration.y,
-                userAccelZ: motion.userAcceleration.z,
-                gyroX: motion.rotationRate.x,
-                gyroY: motion.rotationRate.y,
-                gyroZ: motion.rotationRate.z,
-                yawRad: motion.attitude.yaw
-            )
+            let gx = motion.gravity.x
+            let gy = motion.gravity.y
+            let gz = motion.gravity.z
+            let pitch = Self.screenTiltDegrees(gravityX: gx, gravityY: gy, gravityZ: gz)
+
+            let timestamp = motion.timestamp
+            let ax = motion.userAcceleration.x
+            let ay = motion.userAcceleration.y
+            let az = motion.userAcceleration.z
+            let rx = motion.rotationRate.x
+            let ry = motion.rotationRate.y
+            let rz = motion.rotationRate.z
+            let yaw = motion.attitude.yaw
 
             Task { @MainActor [weak self] in
-                self?.handle(sample)
+                guard let self else { return }
+                let sample = IMUSample(
+                    timestamp: timestamp,
+                    userAccelX: ax,
+                    userAccelY: ay,
+                    userAccelZ: az,
+                    gyroX: rx,
+                    gyroY: ry,
+                    gyroZ: rz,
+                    yawRad: yaw,
+                    pitchDeg: pitch,
+                    altitudeM: self.latestAltitudeM
+                )
+                self.handle(sample)
             }
         }
         isRunning = true
@@ -101,8 +155,12 @@ public final class MotionTrigger: ObservableObject {
         if motionManager.isDeviceMotionActive {
             motionManager.stopDeviceMotionUpdates()
         }
+        if CMAltimeter.isRelativeAltitudeAvailable() {
+            altimeter.stopRelativeAltitudeUpdates()
+        }
         #endif
         isRunning = false
+        latestAltitudeM = nil
         machine.reset()
         applyResetPublishedState()
     }
@@ -112,16 +170,35 @@ public final class MotionTrigger: ObservableObject {
         applyResetPublishedState()
     }
 
+    /// Orientation-independent screen tilt from vertical using CoreMotion gravity vector.
+    /// - `0°`: upright vertical screen
+    /// - `+90°`: lying flat face-up on desk (typical below Mac)
+    /// - negative: tilted forward facing slightly down (typical elevated stand above Mac)
+    public static func screenTiltDegrees(gravityX: Double, gravityY: Double, gravityZ: Double) -> Double {
+        let gMag = (gravityX * gravityX + gravityY * gravityY + gravityZ * gravityZ).squareRoot()
+        guard gMag > 1e-6 else { return 0.0 }
+        let clamped = max(-1.0, min(1.0, -gravityZ / gMag))
+        return asin(clamped) * (180.0 / .pi)
+    }
+
     /// Exposed so tests or simulators can inject synthetic IMU samples if desired.
     public func handle(_ sample: IMUSample) {
         let update = machine.process(sample)
         state = update.state
         yawDeltaDeg = update.yawDeltaDeg
+        pitchDeg = update.pitchDeg
+        altitudeDeltaM = update.altitudeDeltaM
         linearAccelG = update.linearAccelG
         gyroRadPerSec = update.gyroRadPerSec
         cooldownRemaining = update.cooldownRemaining
 
         if update.shouldTrigger {
+            let ctx = MotionSettledContext(
+                yawDeltaDeg: update.yawDeltaDeg,
+                pitchDeg: update.pitchDeg,
+                altitudeDeltaM: update.altitudeDeltaM
+            )
+            onSettledContext?(ctx)
             onSettledTrigger?(update.yawDeltaDeg)
         }
     }
@@ -129,6 +206,8 @@ public final class MotionTrigger: ObservableObject {
     private func applyResetPublishedState() {
         state = .idle
         yawDeltaDeg = 0.0
+        pitchDeg = nil
+        altitudeDeltaM = nil
         linearAccelG = 0.0
         gyroRadPerSec = 0.0
         cooldownRemaining = 0.0

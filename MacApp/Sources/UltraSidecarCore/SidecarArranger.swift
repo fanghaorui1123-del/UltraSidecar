@@ -36,7 +36,10 @@ public final class SidecarArranger: @unchecked Sendable {
         case .right:
             // Place flush on the right, bottom-aligned with primary screen
             return CGPoint(x: px + pw, y: py + (ph - sh))
-        case .center:
+        case .top:
+            // Place flush above primary screen, horizontally centered
+            return CGPoint(x: px + (pw - sw) / 2, y: py - sh)
+        case .bottom, .center:
             // Place flush below primary screen, horizontally centered
             return CGPoint(x: px + (pw - sw) / 2, y: py + ph)
         case .uncertain:

@@ -101,17 +101,30 @@ final class MenuBarController: NSObject, NSApplicationDelegate, CompanionServerD
             case .right:
                 statusItem.button?.title = "📡➡️"
                 label = "右侧"
-            case .center:
+            case .top:
+                statusItem.button?.title = "📡⬆️"
+                label = "正上方"
+            case .bottom, .center:
                 statusItem.button?.title = "📡⬇️"
-                label = "正下方"
+                label = result.position == .bottom ? "正下方" : "居中"
             case .uncertain:
                 statusItem.button?.title = "📡⚠️"
                 label = "不确定"
             }
+            let vTag: String
+            if result.position == .left || result.position == .right {
+                switch result.verticalPosition {
+                case .above: vTag = "·高于Mac"
+                case .below: vTag = "·低于Mac"
+                default: vTag = ""
+                }
+            } else {
+                vTag = ""
+            }
             let movedTag = sidecarMoved ? " · 已排屏" : ""
             resultMenuItem.title = String(
-                format: "最近测位: %@ (Δt=%+.2fms, SNR=%.0f/%.0f, %d/3)%@",
-                label, result.deltaMs, result.snrLeft, result.snrRight, result.validPairs, movedTag
+                format: "最近测位: %@%@ (Δt=%+.2fms, SNR=%.0f/%.0f, %d/3)%@",
+                label, vTag, result.deltaMs, result.snrLeft, result.snrRight, result.validPairs, movedTag
             )
             print("[UltraSidecarMac] \(resultMenuItem.title)")
         }

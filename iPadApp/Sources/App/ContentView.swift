@@ -170,9 +170,15 @@ struct ContentView: View {
                         }
                     }
                     if let record = client.latestRecord {
-                        Text("\(record.reason.rawValue) · \(record.timestamp.formatted(date: .omitted, time: .standard))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            Text("\(record.reason.rawValue) · \(record.timestamp.formatted(date: .omitted, time: .standard))")
+                            if let vp = record.result.verticalPosition, vp != .unknown {
+                                Text("· \(vp.displayTitle)")
+                                    .foregroundStyle(vp == .above ? .mint : (vp == .below ? .orange : .secondary))
+                            }
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     }
                 }
 
@@ -207,28 +213,34 @@ struct ContentView: View {
     }
 
     private func spatialDiagram(for position: DetectedPosition?) -> some View {
-        HStack(spacing: 16) {
-            deviceSlot(label: "左侧", active: position == .left)
-            VStack(spacing: 6) {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.secondary.opacity(position == .center ? 0.25 : 0.14))
-                    .frame(width: 112, height: 64)
-                    .overlay(
-                        VStack(spacing: 2) {
-                            Image(systemName: "laptopcomputer")
-                                .font(.title2)
-                            Text("MacBook")
-                                .font(.caption2.weight(.medium))
-                        }
-                        .foregroundStyle(position == .center ? .primary : .secondary)
-                    )
-                if position == .center {
-                    Text("居中")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.blue)
+        VStack(spacing: 10) {
+            deviceSlot(label: "正上方", active: position == .top)
+                .frame(width: 112, height: 42)
+            HStack(spacing: 16) {
+                deviceSlot(label: "左侧", active: position == .left)
+                VStack(spacing: 6) {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.secondary.opacity(position == .center ? 0.25 : 0.14))
+                        .frame(width: 112, height: 64)
+                        .overlay(
+                            VStack(spacing: 2) {
+                                Image(systemName: "laptopcomputer")
+                                    .font(.title2)
+                                Text("MacBook")
+                                    .font(.caption2.weight(.medium))
+                            }
+                            .foregroundStyle(position == .center ? .primary : .secondary)
+                        )
+                    if position == .center {
+                        Text("居中")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.blue)
+                    }
                 }
+                deviceSlot(label: "右侧", active: position == .right)
             }
-            deviceSlot(label: "右侧", active: position == .right)
+            deviceSlot(label: "正下方", active: position == .bottom)
+                .frame(width: 112, height: 42)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 6)
@@ -354,6 +366,20 @@ struct ContentView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Text(String(format: "%+.1f°", motion.yawDeltaDeg))
+                        .font(.headline.monospacedDigit())
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("屏幕俯仰 Pitch")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(motion.pitchDeg.map { String(format: "%+.1f°", $0) } ?? "—")
+                        .font(.headline.monospacedDigit())
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("高度变化 Δh")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(motion.altitudeDeltaM.map { String(format: "%+.2fm", $0) } ?? "—")
                         .font(.headline.monospacedDigit())
                 }
             }
@@ -537,7 +563,9 @@ struct ContentView: View {
             return .indigo
         case .right:
             return .teal
-        case .center:
+        case .top:
+            return .mint
+        case .bottom, .center:
             return .blue
         case .uncertain:
             return .orange

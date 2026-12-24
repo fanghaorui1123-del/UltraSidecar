@@ -24,6 +24,8 @@ public enum WireProtocol {
         // analyze_pcm fields (iPad -> Mac)
         public var sampleRate: Double?
         public var yawDeltaDeg: Double?
+        public var pitchDeg: Double?
+        public var altitudeDeltaM: Double?
 
         // measure_result fields (Mac -> iPad)
         public var position: String?
@@ -35,6 +37,8 @@ public enum WireProtocol {
         public var snrRight: Double?
         public var validPairs: Int?
         public var sidecarMoved: Bool?
+        public var verticalPosition: String?
+        public var verticalSource: String?
 
         public init(type: String, payloadBytes: Int = 0) {
             self.type = type

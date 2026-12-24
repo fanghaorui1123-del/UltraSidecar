@@ -11,6 +11,10 @@ public struct IMUSample: Sendable, Equatable {
     public let gyroZ: Double
     /// Yaw angle in radians from `CMAttitudeReferenceFrameXArbitraryZVertical` (pure gyro + accel, no magnetometer).
     public let yawRad: Double
+    /// Orientation-independent screen tilt in degrees (`0°` = vertical, `+90°` = flat face-up, negative = forward-tilted).
+    public let pitchDeg: Double?
+    /// Relative barometer altitude in meters from `CMAltimeter` (optional).
+    public let altitudeM: Double?
 
     public init(
         timestamp: TimeInterval,
@@ -20,7 +24,9 @@ public struct IMUSample: Sendable, Equatable {
         gyroX: Double,
         gyroY: Double,
         gyroZ: Double,
-        yawRad: Double
+        yawRad: Double,
+        pitchDeg: Double? = nil,
+        altitudeM: Double? = nil
     ) {
         self.timestamp = timestamp
         self.userAccelX = userAccelX
@@ -30,6 +36,8 @@ public struct IMUSample: Sendable, Equatable {
         self.gyroY = gyroY
         self.gyroZ = gyroZ
         self.yawRad = yawRad
+        self.pitchDeg = pitchDeg
+        self.altitudeM = altitudeM
     }
 
     public var linearAccelMagnitudeG: Double {
@@ -94,6 +102,10 @@ public struct MotionUpdate: Sendable, Equatable {
     public let shouldTrigger: Bool
     /// Accumulated relative yaw angle in degrees since motion began (normalized with wrap-around protection).
     public let yawDeltaDeg: Double
+    /// Latest screen tilt angle in degrees (`0°` = vertical, positive = leaned back facing up).
+    public let pitchDeg: Double?
+    /// Relative elevation change in meters since motion began (from barometer when available).
+    public let altitudeDeltaM: Double?
     public let linearAccelG: Double
     public let gyroRadPerSec: Double
     public let motionDuration: TimeInterval
@@ -115,11 +127,15 @@ public struct MotionStateMachine: Sendable {
 
     public private(set) var state: MotionState = .idle
     public private(set) var yawDeltaDeg: Double = 0.0
+    public private(set) var pitchDeg: Double?
+    public private(set) var altitudeDeltaM: Double?
 
     private var motionStartTime: TimeInterval?
     private var stationaryStartTime: TimeInterval?
     private var settledTime: TimeInterval?
     private var previousYawRad: Double?
+    private var baselineAltitudeM: Double?
+    private var motionStartAltitudeM: Double?
     private var lastTimestamp: TimeInterval?
 
     public init(config: MotionConfig = MotionConfig()) {
@@ -129,10 +145,14 @@ public struct MotionStateMachine: Sendable {
     public mutating func reset() {
         state = .idle
         yawDeltaDeg = 0.0
+        pitchDeg = nil
+        altitudeDeltaM = nil
         motionStartTime = nil
         stationaryStartTime = nil
         settledTime = nil
         previousYawRad = nil
+        baselineAltitudeM = nil
+        motionStartAltitudeM = nil
         lastTimestamp = nil
     }
 
@@ -149,6 +169,8 @@ public struct MotionStateMachine: Sendable {
                 state: state,
                 shouldTrigger: false,
                 yawDeltaDeg: yawDeltaDeg,
+                pitchDeg: pitchDeg,
+                altitudeDeltaM: altitudeDeltaM,
                 linearAccelG: accelMag,
                 gyroRadPerSec: gyroMag,
                 motionDuration: 0,
@@ -158,11 +180,21 @@ public struct MotionStateMachine: Sendable {
         }
         lastTimestamp = sample.timestamp
 
+        if let samplePitch = sample.pitchDeg, samplePitch.isFinite {
+            if let current = pitchDeg {
+                pitchDeg = current * 0.75 + samplePitch * 0.25
+            } else {
+                pitchDeg = samplePitch
+            }
+        }
+
         switch state {
         case .idle:
             if isAboveThreshold {
                 if motionStartTime == nil {
                     motionStartTime = sample.timestamp
+                    motionStartAltitudeM = baselineAltitudeM ?? sample.altitudeM
+                    altitudeDeltaM = nil
                     if let previousYawRad {
                         yawDeltaDeg = Self.wrappedAngleDeltaRadians(from: previousYawRad, to: sample.yawRad) * (180.0 / .pi)
                     } else {
@@ -171,6 +203,7 @@ public struct MotionStateMachine: Sendable {
                     previousYawRad = sample.yawRad
                 } else {
                     accumulateYaw(to: sample.yawRad)
+                    updateAltitudeDelta(current: sample.altitudeM)
                 }
 
                 let motionDuration = sample.timestamp - (motionStartTime ?? sample.timestamp)
@@ -183,6 +216,8 @@ public struct MotionStateMachine: Sendable {
                     state: state,
                     shouldTrigger: false,
                     yawDeltaDeg: yawDeltaDeg,
+                    pitchDeg: pitchDeg,
+                    altitudeDeltaM: altitudeDeltaM,
                     linearAccelG: accelMag,
                     gyroRadPerSec: gyroMag,
                     motionDuration: motionDuration,
@@ -191,12 +226,19 @@ public struct MotionStateMachine: Sendable {
                 )
             } else {
                 motionStartTime = nil
+                motionStartAltitudeM = nil
                 previousYawRad = sample.yawRad
                 yawDeltaDeg = 0.0
+                if let alt = sample.altitudeM, alt.isFinite {
+                    baselineAltitudeM = alt
+                }
+                altitudeDeltaM = nil
                 return MotionUpdate(
                     state: .idle,
                     shouldTrigger: false,
                     yawDeltaDeg: 0.0,
+                    pitchDeg: pitchDeg,
+                    altitudeDeltaM: nil,
                     linearAccelG: accelMag,
                     gyroRadPerSec: gyroMag,
                     motionDuration: 0,
@@ -207,6 +249,7 @@ public struct MotionStateMachine: Sendable {
 
         case .moving:
             accumulateYaw(to: sample.yawRad)
+            updateAltitudeDelta(current: sample.altitudeM)
             let motionDuration = sample.timestamp - (motionStartTime ?? sample.timestamp)
 
             if isAboveThreshold {
@@ -215,6 +258,8 @@ public struct MotionStateMachine: Sendable {
                     state: .moving,
                     shouldTrigger: false,
                     yawDeltaDeg: yawDeltaDeg,
+                    pitchDeg: pitchDeg,
+                    altitudeDeltaM: altitudeDeltaM,
                     linearAccelG: accelMag,
                     gyroRadPerSec: gyroMag,
                     motionDuration: motionDuration,
@@ -231,10 +276,16 @@ public struct MotionStateMachine: Sendable {
                     state = .settled
                     settledTime = sample.timestamp
                     let finalYawDelta = yawDeltaDeg
+                    let finalAltDelta = altitudeDeltaM
+                    if let alt = sample.altitudeM, alt.isFinite {
+                        baselineAltitudeM = alt
+                    }
                     return MotionUpdate(
                         state: .settled,
                         shouldTrigger: true,
                         yawDeltaDeg: finalYawDelta,
+                        pitchDeg: pitchDeg,
+                        altitudeDeltaM: finalAltDelta,
                         linearAccelG: accelMag,
                         gyroRadPerSec: gyroMag,
                         motionDuration: motionDuration,
@@ -247,6 +298,8 @@ public struct MotionStateMachine: Sendable {
                     state: .moving,
                     shouldTrigger: false,
                     yawDeltaDeg: yawDeltaDeg,
+                    pitchDeg: pitchDeg,
+                    altitudeDeltaM: altitudeDeltaM,
                     linearAccelG: accelMag,
                     gyroRadPerSec: gyroMag,
                     motionDuration: motionDuration,
@@ -260,11 +313,13 @@ public struct MotionStateMachine: Sendable {
             state = .cooldown
             let remaining = cooldownRemaining(at: sample.timestamp)
             if remaining <= 0 {
-                resetForIdle(keepingYaw: sample.yawRad, timestamp: sample.timestamp)
+                resetForIdle(keepingYaw: sample.yawRad, altitudeM: sample.altitudeM, timestamp: sample.timestamp)
                 return MotionUpdate(
                     state: .idle,
                     shouldTrigger: false,
                     yawDeltaDeg: 0.0,
+                    pitchDeg: pitchDeg,
+                    altitudeDeltaM: nil,
                     linearAccelG: accelMag,
                     gyroRadPerSec: gyroMag,
                     motionDuration: 0,
@@ -277,6 +332,8 @@ public struct MotionStateMachine: Sendable {
                 state: .cooldown,
                 shouldTrigger: false,
                 yawDeltaDeg: yawDeltaDeg,
+                pitchDeg: pitchDeg,
+                altitudeDeltaM: altitudeDeltaM,
                 linearAccelG: accelMag,
                 gyroRadPerSec: gyroMag,
                 motionDuration: 0,
@@ -287,11 +344,13 @@ public struct MotionStateMachine: Sendable {
         case .cooldown:
             let remaining = cooldownRemaining(at: sample.timestamp)
             if remaining <= 0 {
-                resetForIdle(keepingYaw: sample.yawRad, timestamp: sample.timestamp)
+                resetForIdle(keepingYaw: sample.yawRad, altitudeM: sample.altitudeM, timestamp: sample.timestamp)
                 return MotionUpdate(
                     state: .idle,
                     shouldTrigger: false,
                     yawDeltaDeg: 0.0,
+                    pitchDeg: pitchDeg,
+                    altitudeDeltaM: nil,
                     linearAccelG: accelMag,
                     gyroRadPerSec: gyroMag,
                     motionDuration: 0,
@@ -304,6 +363,8 @@ public struct MotionStateMachine: Sendable {
                 state: .cooldown,
                 shouldTrigger: false,
                 yawDeltaDeg: yawDeltaDeg,
+                pitchDeg: pitchDeg,
+                altitudeDeltaM: altitudeDeltaM,
                 linearAccelG: accelMag,
                 gyroRadPerSec: gyroMag,
                 motionDuration: 0,
@@ -313,14 +374,24 @@ public struct MotionStateMachine: Sendable {
         }
     }
 
-    private mutating func resetForIdle(keepingYaw yawRad: Double, timestamp: TimeInterval) {
+    private mutating func resetForIdle(keepingYaw yawRad: Double, altitudeM: Double?, timestamp: TimeInterval) {
         state = .idle
         yawDeltaDeg = 0.0
+        altitudeDeltaM = nil
         motionStartTime = nil
         stationaryStartTime = nil
         settledTime = nil
+        motionStartAltitudeM = nil
+        if let alt = altitudeM, alt.isFinite {
+            baselineAltitudeM = alt
+        }
         previousYawRad = yawRad
         lastTimestamp = timestamp
+    }
+
+    private mutating func updateAltitudeDelta(current: Double?) {
+        guard let current, current.isFinite, let start = motionStartAltitudeM else { return }
+        altitudeDeltaM = current - start
     }
 
     private mutating func accumulateYaw(to currentYawRad: Double) {

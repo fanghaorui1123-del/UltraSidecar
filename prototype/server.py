@@ -289,6 +289,8 @@ class UltrasonicHandler(http.server.BaseHTTPRequestHandler):
                 sr = float(self.headers.get("X-Sample-Rate", "48000"))
                 auto_arrange = self.headers.get("X-Auto-Arrange", "1")
                 yaw_delta = self.headers.get("X-Yaw-Delta-Deg")
+                pitch_deg = self.headers.get("X-Pitch-Deg")
+                altitude_delta = self.headers.get("X-Altitude-Delta-M")
                 with tempfile.NamedTemporaryFile(suffix=".f32", delete=False) as tf:
                     tf.write(pcm_bytes)
                     tmp_path = tf.name
@@ -296,13 +298,20 @@ class UltrasonicHandler(http.server.BaseHTTPRequestHandler):
                     cli_args = ["analyze", tmp_path, "--sample-rate", f"{sr:.1f}", "--auto-arrange", auto_arrange]
                     if yaw_delta is not None:
                         cli_args += ["--yaw-delta", str(float(yaw_delta))]
+                    if pitch_deg is not None:
+                        cli_args += ["--pitch-deg", str(float(pitch_deg))]
+                    if altitude_delta is not None:
+                        cli_args += ["--altitude-delta", str(float(altitude_delta))]
                     res = run_cli(self.server.cli_path, cli_args)
                 finally:
                     os.unlink(tmp_path)
 
                 moved_str = " [已自动排屏]" if res.get("sidecarMoved") else ""
+                vpos = res.get("verticalPosition")
+                v_str = f" v={vpos}" if vpos and vpos != "unknown" else ""
+                p_str = f" pitch={res['pitchDeg']:+.1f}°" if res.get("pitchDeg") is not None else ""
                 print(
-                    f"  => Result: {res['position'].upper():9s} | "
+                    f"  => Result: {res['position'].upper():9s}{v_str}{p_str} | "
                     f"Δt={res['deltaMs']:+.3f}ms (Δn={res['deltaSamples']:+.2f}) | "
                     f"SNR L={res['snrLeft']:.1f} R={res['snrRight']:.1f} | "
                     f"pairs={res['validPulses']}/3 conf={res['confidence']:.2f}{moved_str}"

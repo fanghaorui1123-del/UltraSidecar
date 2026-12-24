@@ -124,10 +124,15 @@ public final class MacCompanionClient: ObservableObject {
         self.motionTrigger = motionTrigger ?? MotionTrigger()
 
         self.recorder.backgroundKeepAliveEnabled = self.backgroundKeepAliveEnabled
-        self.motionTrigger.onSettledTrigger = { [weak self] yawDeltaDeg in
+        self.motionTrigger.onSettledContext = { [weak self] ctx in
             guard let self, self.autoIMUTriggerEnabled else { return }
             Task { @MainActor [weak self] in
-                await self?.triggerMeasurementIfReady(yawDeltaDeg: yawDeltaDeg, reason: .imu)
+                await self?.triggerMeasurementIfReady(
+                    yawDeltaDeg: ctx.yawDeltaDeg,
+                    pitchDeg: ctx.pitchDeg,
+                    altitudeDeltaM: ctx.altitudeDeltaM,
+                    reason: .imu
+                )
             }
         }
     }
@@ -188,6 +193,8 @@ public final class MacCompanionClient: ObservableObject {
     /// Triggers a full measurement cycle if connected and idle.
     public func triggerMeasurementIfReady(
         yawDeltaDeg: Double = 0.0,
+        pitchDeg: Double? = nil,
+        altitudeDeltaM: Double? = nil,
         reason: TriggerReason = .manual
     ) async {
         guard connectionState.isConnected else {
@@ -199,7 +206,12 @@ public final class MacCompanionClient: ObservableObject {
         guard !isMeasuring else { return }
 
         do {
-            _ = try await runMeasurement(yawDeltaDeg: yawDeltaDeg, reason: reason)
+            _ = try await runMeasurement(
+                yawDeltaDeg: yawDeltaDeg,
+                pitchDeg: pitchDeg ?? motionTrigger.pitchDeg,
+                altitudeDeltaM: altitudeDeltaM,
+                reason: reason
+            )
         } catch is CancellationError {
             lastErrorMessage = "测位已取消"
         } catch {
@@ -212,6 +224,8 @@ public final class MacCompanionClient: ObservableObject {
     @discardableResult
     public func runMeasurement(
         yawDeltaDeg: Double = 0.0,
+        pitchDeg: Double? = nil,
+        altitudeDeltaM: Double? = nil,
         reason: TriggerReason = .manual
     ) async throws -> MeasureResultMessage {
         guard connectionState.isConnected else {
@@ -263,7 +277,9 @@ public final class MacCompanionClient: ObservableObject {
                 let analyzeFrame = try WireCodec.encodeAnalyzePCM(
                     samples: captured.samples,
                     sampleRate: captured.sampleRate,
-                    yawDeltaDeg: yawDeltaDeg
+                    yawDeltaDeg: yawDeltaDeg,
+                    pitchDeg: pitchDeg ?? motionTrigger.pitchDeg,
+                    altitudeDeltaM: altitudeDeltaM
                 )
                 measuringStage = "等待测位结果"
                 let result = try await sendAndWaitForMeasureResult(analyzeFrame, timeoutSeconds: 6.0)

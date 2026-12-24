@@ -89,13 +89,15 @@ case "emit":
 
 case "analyze":
     guard args.count >= 3 else {
-        fputs("Usage: UltraSidecarCLI analyze <f32_pcm_path> [--sample-rate 48000] [--auto-arrange 1]\n", stderr)
+        fputs("Usage: UltraSidecarCLI analyze <f32_pcm_path> [--sample-rate 48000] [--auto-arrange 1] [--yaw-delta deg] [--pitch-deg deg] [--altitude-delta m]\n", stderr)
         exit(1)
     }
     let path = args[2]
     var sr = 48_000.0
     var autoArrange = true
     var yawDeltaDeg: Double? = nil
+    var pitchDeg: Double? = nil
+    var altitudeDeltaM: Double? = nil
 
     var i = 3
     while i < args.count {
@@ -109,6 +111,12 @@ case "analyze":
         case "--yaw-delta":
             if i + 1 < args.count, let v = Double(args[i + 1]) { yawDeltaDeg = v }
             i += 2
+        case "--pitch-deg":
+            if i + 1 < args.count, let v = Double(args[i + 1]) { pitchDeg = v }
+            i += 2
+        case "--altitude-delta":
+            if i + 1 < args.count, let v = Double(args[i + 1]) { altitudeDeltaM = v }
+            i += 2
         default:
             i += 1
         }
@@ -120,7 +128,13 @@ case "analyze":
         var samples = [Float](repeating: 0, count: count)
         _ = samples.withUnsafeMutableBytes { data.copyBytes(to: $0, count: count * MemoryLayout<Float>.size) }
 
-        let res = analyzer.analyze(signal: samples, sampleRate: sr, yawDeltaDeg: yawDeltaDeg)
+        let res = analyzer.analyze(
+            signal: samples,
+            sampleRate: sr,
+            yawDeltaDeg: yawDeltaDeg,
+            pitchDeg: pitchDeg,
+            altitudeDeltaM: altitudeDeltaM
+        )
         var sidecarMoved = false
         if autoArrange && res.position != .uncertain && res.validPairs >= 2 && res.confidence >= 0.55 {
             sidecarMoved = arranger.arrangeSidecar(to: res.position)
@@ -129,6 +143,10 @@ case "analyze":
 
         struct AnalyzeResp: Codable {
             let position: String
+            let verticalPosition: String?
+            let verticalSource: String?
+            let pitchDeg: Double?
+            let altitudeDeltaM: Double?
             let confidence: Double
             let deltaSamples: Double
             let deltaMs: Double
@@ -143,6 +161,10 @@ case "analyze":
 
         printJSON(AnalyzeResp(
             position: res.position.rawValue,
+            verticalPosition: res.verticalPosition?.rawValue,
+            verticalSource: res.verticalSource,
+            pitchDeg: res.pitchDeg,
+            altitudeDeltaM: res.altitudeDeltaM,
             confidence: res.confidence,
             deltaSamples: res.deltaSamples,
             deltaMs: res.deltaMs,

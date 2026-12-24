@@ -19,13 +19,28 @@ public enum AcousticConfig {
     public static let centerThresholdMs: Double = 0.125   // ~6 samples at 48kHz (~4.3 cm path diff)
     public static let maxPhysicalDeltaMs: Double = 1.45   // ~50 cm max speaker spacing + margin
     public static let minSnrThreshold: Double = 6.0
+
+    // Vertical placement heuristics (screen tilt from vertical: 0° = upright, +90° = flat face-up, negative = tilted forward)
+    public static let aboveMaxPitchDeg: Double = 18.0     // Upright or forward-tilted -> typical stand above Mac
+    public static let belowMinPitchDeg: Double = 25.0     // Clearly leaned back -> typical desk placement below Mac
+    public static let barometerThresholdM: Double = 0.18  // Minimum relative elevation change (m) to trust barometer
 }
 
 public enum RelativePosition: String, Codable, Sendable {
     case left
     case right
+    case top
+    case bottom
     case center
     case uncertain
+}
+
+/// Estimated elevation relative to the MacBook based on iPad screen pitch and optional barometer delta.
+public enum VerticalPosition: String, Codable, Sendable {
+    case above
+    case below
+    case level
+    case unknown
 }
 
 public struct PairMeasurement: Codable, Sendable {
@@ -50,4 +65,40 @@ public struct MeasurementResult: Codable, Sendable {
     public let validPairs: Int
     public let sampleRate: Double
     public let pairs: [PairMeasurement]
+    public let verticalPosition: VerticalPosition?
+    public let verticalSource: String?
+    public let pitchDeg: Double?
+    public let altitudeDeltaM: Double?
+
+    public init(
+        position: RelativePosition,
+        confidence: Double,
+        deltaSamples: Double,
+        deltaMs: Double,
+        pathDiffCm: Double,
+        snrLeft: Double,
+        snrRight: Double,
+        validPairs: Int,
+        sampleRate: Double,
+        pairs: [PairMeasurement],
+        verticalPosition: VerticalPosition? = nil,
+        verticalSource: String? = nil,
+        pitchDeg: Double? = nil,
+        altitudeDeltaM: Double? = nil
+    ) {
+        self.position = position
+        self.confidence = confidence
+        self.deltaSamples = deltaSamples
+        self.deltaMs = deltaMs
+        self.pathDiffCm = pathDiffCm
+        self.snrLeft = snrLeft
+        self.snrRight = snrRight
+        self.validPairs = validPairs
+        self.sampleRate = sampleRate
+        self.pairs = pairs
+        self.verticalPosition = verticalPosition
+        self.verticalSource = verticalSource
+        self.pitchDeg = pitchDeg
+        self.altitudeDeltaM = altitudeDeltaM
+    }
 }

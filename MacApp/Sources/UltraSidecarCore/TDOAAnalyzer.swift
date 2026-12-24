@@ -8,9 +8,16 @@ import Accelerate
 public struct TDOAAnalyzer: Sendable {
     public init() {}
 
-    public func analyze(signal: [Float], sampleRate: Double, yawDeltaDeg: Double? = nil) -> MeasurementResult {
+    public func analyze(
+        signal: [Float],
+        sampleRate: Double,
+        yawDeltaDeg: Double? = nil,
+        pitchDeg: Double? = nil,
+        altitudeDeltaM: Double? = nil
+    ) -> MeasurementResult {
+        let vertical = Self.resolveVerticalPosition(pitchDeg: pitchDeg, altitudeDeltaM: altitudeDeltaM)
         guard !signal.isEmpty, sampleRate >= 40_000, sampleRate <= 96_000 else {
-            return emptyResult(sampleRate: sampleRate)
+            return emptyResult(sampleRate: sampleRate, vertical: vertical, pitchDeg: pitchDeg, altitudeDeltaM: altitudeDeltaM)
         }
         let cleanSignal = signal.map { $0.isFinite ? $0 : 0.0 }
 
@@ -34,7 +41,7 @@ public struct TDOAAnalyzer: Sendable {
             }
         }
         guard Double(anchorVal / noiseFloor) >= AcousticConfig.minSnrThreshold else {
-            return emptyResult(sampleRate: sampleRate)
+            return emptyResult(sampleRate: sampleRate, vertical: vertical, pitchDeg: pitchDeg, altitudeDeltaM: altitudeDeltaM)
         }
 
         // The anchor peak could be L or R of any of the 3 pairs (6 candidate hypotheses).
@@ -129,7 +136,11 @@ public struct TDOAAnalyzer: Sendable {
                 snrRight: 0,
                 validPairs: 0,
                 sampleRate: sampleRate,
-                pairs: pairResults
+                pairs: pairResults,
+                verticalPosition: vertical.position,
+                verticalSource: vertical.source,
+                pitchDeg: pitchDeg.map { ($0 * 10).rounded() / 10 },
+                altitudeDeltaM: altitudeDeltaM.map { ($0 * 100).rounded() / 100 }
             )
         }
 
@@ -161,7 +172,14 @@ public struct TDOAAnalyzer: Sendable {
         } else if deltaMs > AcousticConfig.centerThresholdMs {
             position = .right
         } else {
-            position = .center
+            switch vertical.position {
+            case .above:
+                position = .top
+            case .below:
+                position = .bottom
+            case .level, .unknown:
+                position = .center
+            }
         }
 
         // Optional weak tie-breaker from iPad pure-gyro relative yaw delta during move:
@@ -185,13 +203,84 @@ public struct TDOAAnalyzer: Sendable {
             snrRight: (avgSnrR * 10).rounded() / 10,
             validPairs: validDeltas.count,
             sampleRate: sampleRate,
-            pairs: pairResults
+            pairs: pairResults,
+            verticalPosition: vertical.position,
+            verticalSource: vertical.source,
+            pitchDeg: pitchDeg.map { ($0 * 10).rounded() / 10 },
+            altitudeDeltaM: altitudeDeltaM.map { ($0 * 100).rounded() / 100 }
         )
+    }
+
+    /// Infers whether the iPad is placed above or below the Mac using screen tilt (`pitchDeg`)
+    /// and optional relative barometer delta (`altitudeDeltaM`).
+    ///
+    /// `pitchDeg` convention (orientation-independent from gravity Z):
+    /// - `0°` = vertical
+    /// - positive (`+30°..+90°`) = leaned back facing up (typical desk placement below Mac)
+    /// - negative (`-15°..0°`) = tilted forward facing down (typical elevated stand above Mac)
+    public static func resolveVerticalPosition(
+        pitchDeg: Double?,
+        altitudeDeltaM: Double?
+    ) -> (position: VerticalPosition, source: String?) {
+        let validPitch = pitchDeg.flatMap { $0.isFinite && abs($0) <= 95.0 ? $0 : nil }
+        let validAlt = altitudeDeltaM.flatMap { $0.isFinite && abs($0) <= 10.0 ? $0 : nil }
+
+        let pitchVote: VerticalPosition? = validPitch.map { p in
+            if p <= AcousticConfig.aboveMaxPitchDeg {
+                return .above
+            } else if p >= AcousticConfig.belowMinPitchDeg {
+                return .below
+            } else {
+                return .level
+            }
+        }
+
+        let baroVote: VerticalPosition? = validAlt.map { dh in
+            if dh >= AcousticConfig.barometerThresholdM {
+                return .above
+            } else if dh <= -AcousticConfig.barometerThresholdM {
+                return .below
+            } else {
+                return .level
+            }
+        }
+
+        switch (baroVote, pitchVote) {
+        case (.above?, .above?):
+            return (.above, "pitch+barometer")
+        case (.below?, .below?):
+            return (.below, "pitch+barometer")
+        case (.above?, _):
+            // Trust a strong upward move unless pitch strongly conflicts (> 35° leaned back)
+            if let pitch = validPitch, pitch > 35.0 {
+                return (.level, "conflict")
+            }
+            return (.above, "barometer")
+        case (.below?, _):
+            // Trust a strong downward move unless pitch strongly conflicts (< 5° upright/forward)
+            if let pitch = validPitch, pitch < 5.0 {
+                return (.level, "conflict")
+            }
+            return (.below, "barometer")
+        case (_, .above?):
+            return (.above, "pitch")
+        case (_, .below?):
+            return (.below, "pitch")
+        case (.level?, _), (_, .level?):
+            return (.level, validPitch != nil ? (validAlt != nil ? "pitch+barometer" : "pitch") : "barometer")
+        default:
+            return (.unknown, nil)
+        }
     }
 
     // MARK: - DSP Primitives
 
-    private func emptyResult(sampleRate: Double) -> MeasurementResult {
+    private func emptyResult(
+        sampleRate: Double,
+        vertical: (position: VerticalPosition, source: String?),
+        pitchDeg: Double?,
+        altitudeDeltaM: Double?
+    ) -> MeasurementResult {
         MeasurementResult(
             position: .uncertain,
             confidence: 0,
@@ -202,7 +291,11 @@ public struct TDOAAnalyzer: Sendable {
             snrRight: 0,
             validPairs: 0,
             sampleRate: sampleRate,
-            pairs: []
+            pairs: [],
+            verticalPosition: vertical.position,
+            verticalSource: vertical.source,
+            pitchDeg: pitchDeg.map { ($0 * 10).rounded() / 10 },
+            altitudeDeltaM: altitudeDeltaM.map { ($0 * 100).rounded() / 100 }
         )
     }
 

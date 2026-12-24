@@ -228,11 +228,19 @@ public final class CompanionServer: @unchecked Sendable {
                 return
             }
             let yaw = header.yawDeltaDeg
+            let pitch = header.pitchDeg
+            let altDelta = header.altitudeDeltaM
             let sampleCount = payload.count / MemoryLayout<Float>.size
             var samples = [Float](repeating: 0, count: sampleCount)
             _ = samples.withUnsafeMutableBytes { payload.copyBytes(to: $0, count: sampleCount * MemoryLayout<Float>.size) }
 
-            let result = analyzer.analyze(signal: samples, sampleRate: sr, yawDeltaDeg: yaw)
+            let result = analyzer.analyze(
+                signal: samples,
+                sampleRate: sr,
+                yawDeltaDeg: yaw,
+                pitchDeg: pitch,
+                altitudeDeltaM: altDelta
+            )
             var moved = false
             if autoArrangeSidecar && result.position != .uncertain && result.validPairs >= 2 && result.confidence >= 0.55 {
                 moved = arranger.arrangeSidecar(to: result.position)
@@ -248,6 +256,10 @@ public final class CompanionServer: @unchecked Sendable {
             resp.snrRight = result.snrRight
             resp.validPairs = result.validPairs
             resp.sidecarMoved = moved
+            resp.verticalPosition = result.verticalPosition?.rawValue
+            resp.verticalSource = result.verticalSource
+            resp.pitchDeg = result.pitchDeg
+            resp.altitudeDeltaM = result.altitudeDeltaM
 
             if let frame = try? WireProtocol.encodeFrame(header: resp) {
                 conn.send(content: frame, completion: .contentProcessed { _ in })

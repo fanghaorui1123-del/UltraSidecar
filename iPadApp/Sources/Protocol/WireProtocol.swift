@@ -30,6 +30,8 @@ public enum MessageType: String, Codable, Sendable, Equatable {
 public enum DetectedPosition: String, Codable, Sendable, Equatable {
     case left
     case right
+    case top
+    case bottom
     case center
     case uncertain
 
@@ -39,6 +41,10 @@ public enum DetectedPosition: String, Codable, Sendable, Equatable {
             return "左侧"
         case .right:
             return "右侧"
+        case .top:
+            return "正上方"
+        case .bottom:
+            return "正下方"
         case .center:
             return "居中"
         case .uncertain:
@@ -48,6 +54,26 @@ public enum DetectedPosition: String, Codable, Sendable, Equatable {
 
     public var englishLabel: String {
         rawValue.capitalized
+    }
+}
+
+public enum VerticalPosition: String, Codable, Sendable, Equatable {
+    case above
+    case below
+    case level
+    case unknown
+
+    public var displayTitle: String {
+        switch self {
+        case .above:
+            return "高于 Mac"
+        case .below:
+            return "低于 Mac"
+        case .level:
+            return "与 Mac 接近齐平"
+        case .unknown:
+            return "高度未知"
+        }
     }
 }
 
@@ -86,16 +112,22 @@ public struct AnalyzePCMMessage: WireMessage {
     public let type: MessageType
     public let sampleRate: Double
     public let yawDeltaDeg: Double
+    public let pitchDeg: Double?
+    public let altitudeDeltaM: Double?
     public let payloadBytes: Int
 
     public init(
         sampleRate: Double,
         yawDeltaDeg: Double,
+        pitchDeg: Double? = nil,
+        altitudeDeltaM: Double? = nil,
         payloadBytes: Int
     ) {
         self.type = .analyzePCM
         self.sampleRate = sampleRate
         self.yawDeltaDeg = yawDeltaDeg
+        self.pitchDeg = pitchDeg
+        self.altitudeDeltaM = altitudeDeltaM
         self.payloadBytes = payloadBytes
     }
 }
@@ -131,6 +163,10 @@ public struct MeasureResultMessage: WireMessage {
     public let snrRight: Double
     public let validPairs: Int
     public let sidecarMoved: Bool
+    public let verticalPosition: VerticalPosition?
+    public let verticalSource: String?
+    public let pitchDeg: Double?
+    public let altitudeDeltaM: Double?
     public let payloadBytes: Int
 
     public init(
@@ -143,6 +179,10 @@ public struct MeasureResultMessage: WireMessage {
         snrRight: Double,
         validPairs: Int,
         sidecarMoved: Bool,
+        verticalPosition: VerticalPosition? = nil,
+        verticalSource: String? = nil,
+        pitchDeg: Double? = nil,
+        altitudeDeltaM: Double? = nil,
         payloadBytes: Int = 0
     ) {
         self.type = .measureResult
@@ -155,6 +195,10 @@ public struct MeasureResultMessage: WireMessage {
         self.snrRight = snrRight
         self.validPairs = validPairs
         self.sidecarMoved = sidecarMoved
+        self.verticalPosition = verticalPosition
+        self.verticalSource = verticalSource
+        self.pitchDeg = pitchDeg
+        self.altitudeDeltaM = altitudeDeltaM
         self.payloadBytes = payloadBytes
     }
 }
@@ -274,12 +318,16 @@ public enum WireCodec {
     public static func encodeAnalyzePCM(
         samples: [Float],
         sampleRate: Double,
-        yawDeltaDeg: Double
+        yawDeltaDeg: Double,
+        pitchDeg: Double? = nil,
+        altitudeDeltaM: Double? = nil
     ) throws -> Data {
         let pcmData = encodePCMFloat32LE(samples)
         let header = AnalyzePCMMessage(
             sampleRate: sampleRate,
             yawDeltaDeg: yawDeltaDeg,
+            pitchDeg: pitchDeg,
+            altitudeDeltaM: altitudeDeltaM,
             payloadBytes: pcmData.count
         )
         return try encode(header, payload: pcmData)

@@ -116,9 +116,30 @@ do {
     let sidecar = CGRect(x: 0, y: 0, width: 1194, height: 834)
     let ok = SidecarArranger.targetOrigin(for: .left, primaryBounds: primary, sidecarBounds: sidecar) == CGPoint(x: -1194, y: 148)
         && SidecarArranger.targetOrigin(for: .right, primaryBounds: primary, sidecarBounds: sidecar) == CGPoint(x: 1512, y: 148)
+        && SidecarArranger.targetOrigin(for: .top, primaryBounds: primary, sidecarBounds: sidecar) == CGPoint(x: 159, y: -834)
+        && SidecarArranger.targetOrigin(for: .bottom, primaryBounds: primary, sidecarBounds: sidecar) == CGPoint(x: 159, y: 982)
         && SidecarArranger.targetOrigin(for: .center, primaryBounds: primary, sidecarBounds: sidecar) == CGPoint(x: 159, y: 982)
         && SidecarArranger.targetOrigin(for: .uncertain, primaryBounds: primary, sidecarBounds: sidecar) == nil
-    check(ok, "SidecarArranger targetOrigin geometry (left/right/center/uncertain)")
+    check(ok, "SidecarArranger targetOrigin geometry (left/right/top/bottom/center/uncertain)")
+}
+
+// 5b. Vertical placement fusion (pitch + barometer)
+do {
+    let centerSig = synthesizeRecording(deltaSamples: 0)
+    let resTop = analyzer.analyze(signal: centerSig, sampleRate: 48_000.0, pitchDeg: 8.0)
+    let resBottom = analyzer.analyze(signal: centerSig, sampleRate: 48_000.0, pitchDeg: 42.0)
+    let resBaroUp = analyzer.analyze(signal: centerSig, sampleRate: 48_000.0, pitchDeg: 28.0, altitudeDeltaM: 0.30)
+    let resConflict = analyzer.analyze(signal: centerSig, sampleRate: 48_000.0, pitchDeg: 70.0, altitudeDeltaM: 0.30)
+    let leftSig = synthesizeRecording(deltaSamples: -24)
+    let resLeftAbove = analyzer.analyze(signal: leftSig, sampleRate: 48_000.0, pitchDeg: 5.0, altitudeDeltaM: 0.25)
+    check(
+        resTop.position == .top && resTop.verticalPosition == .above &&
+        resBottom.position == .bottom && resBottom.verticalPosition == .below &&
+        resBaroUp.position == .top && resBaroUp.verticalSource == "barometer" &&
+        resConflict.position == .center && resConflict.verticalPosition == .level &&
+        resLeftAbove.position == .left && resLeftAbove.verticalPosition == .above,
+        "Vertical fusion (top/bottom/barometer override/conflict/left+above)"
+    )
 }
 
 // 6. Built-in speaker discovery & MacVolumeGuard dry-run

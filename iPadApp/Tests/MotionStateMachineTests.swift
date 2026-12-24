@@ -148,7 +148,13 @@ private enum SharedTests {
 
         // 2. AnalyzePCM with raw little-endian Float32 payload
         let pcmSamples: [Float] = [0.0, 0.25, -0.5, 0.875, -1.0]
-        let analyzeFrame = try WireCodec.encodeAnalyzePCM(samples: pcmSamples, sampleRate: 48_000.0, yawDeltaDeg: -12.5)
+        let analyzeFrame = try WireCodec.encodeAnalyzePCM(
+            samples: pcmSamples,
+            sampleRate: 48_000.0,
+            yawDeltaDeg: -12.5,
+            pitchDeg: 9.0,
+            altitudeDeltaM: 0.28
+        )
 
         // Feed both frames into WireFrameDecoder fragmented byte-by-byte.
         var combined = Data()
@@ -173,6 +179,8 @@ private enum SharedTests {
         }
         try expectEqual(header.sampleRate, 48_000.0)
         try expectEqual(header.yawDeltaDeg, -12.5)
+        try expectEqual(header.pitchDeg, 9.0)
+        try expectEqual(header.altitudeDeltaM, 0.28)
         try expectEqual(header.payloadBytes, pcmSamples.count * 4)
 
         let roundTrippedPCM = try WireCodec.decodePCMFloat32LE(payload)
@@ -181,15 +189,19 @@ private enum SharedTests {
         // 3. Mac -> iPad messages
         let ackData = try WireCodec.encode(EmitAckMessage(ok: true, device: "MacBook Pro Speakers"))
         let resultMsg = MeasureResultMessage(
-            position: .left,
+            position: .top,
             confidence: 0.92,
-            deltaMs: -0.25,
-            deltaSamples: -12.0,
-            pathDiffCm: -8.5,
+            deltaMs: -0.02,
+            deltaSamples: -1.0,
+            pathDiffCm: -0.7,
             snrLeft: 580.0,
             snrRight: 540.0,
             validPairs: 3,
-            sidecarMoved: true
+            sidecarMoved: true,
+            verticalPosition: .above,
+            verticalSource: "pitch+barometer",
+            pitchDeg: 9.0,
+            altitudeDeltaM: 0.28
         )
         let resultData = try WireCodec.encode(resultMsg)
         let remoteData = try WireCodec.encode(RemoteTriggerMessage())
@@ -208,6 +220,31 @@ private enum SharedTests {
         try expectEqual(mac0, .emitAck(EmitAckMessage(ok: true, device: "MacBook Pro Speakers")))
         try expectEqual(mac1, .measureResult(resultMsg))
         try expectEqual(mac2, .remoteTrigger(RemoteTriggerMessage()))
+    }
+    static func testPitchAndBarometerTracking() throws {
+        var sm = MotionStateMachine()
+        // Baseline on desk: leaned back 45°, alt = 0.0m
+        let u0 = sm.process(IMUSample(timestamp: 0.0, userAccelX: 0, userAccelY: 0, userAccelZ: 0, gyroX: 0, gyroY: 0, gyroZ: 0, yawRad: 0, pitchDeg: 45.0, altitudeM: 0.0))
+        try expectEqual(u0.state, .idle)
+        try expectApprox(u0.pitchDeg ?? -999, 45.0, tolerance: 0.1)
+
+        // Pick up and move upward +0.32m onto an upright stand (pitch ~8°)
+        for step in 1...8 {
+            let t = Double(step) * 0.04
+            _ = sm.process(IMUSample(timestamp: t, userAccelX: 0.3, userAccelY: 0, userAccelZ: 0, gyroX: 0, gyroY: 0, gyroZ: 0, yawRad: 0, pitchDeg: 8.0, altitudeM: 0.32))
+        }
+        // Settle for 1.24s at +0.32m, pitch ~8°
+        var settled: MotionUpdate?
+        for step in 9...42 {
+            let t = Double(step) * 0.04
+            let u = sm.process(IMUSample(timestamp: t, userAccelX: 0, userAccelY: 0, userAccelZ: 0, gyroX: 0, gyroY: 0, gyroZ: 0, yawRad: 0, pitchDeg: 8.0, altitudeM: 0.32))
+            if u.shouldTrigger { settled = u }
+        }
+        guard let trig = settled else {
+            throw AssertionFailure(description: "Expected settle trigger")
+        }
+        try expectApprox(trig.altitudeDeltaM ?? -999, 0.32, tolerance: 0.01, "barometer delta")
+        try expect((trig.pitchDeg ?? 99) < 12.0, "pitch should converge near 8°")
     }
 }
 
@@ -228,6 +265,10 @@ final class MotionStateMachineTests: XCTestCase {
     func testWireProtocolRoundTripAndFragmentedStream() throws {
         try SharedTests.testWireProtocolRoundTripAndFragmentedStream()
     }
+
+    func testPitchAndBarometerTracking() throws {
+        try SharedTests.testPitchAndBarometerTracking()
+    }
 }
 #endif
 
@@ -240,6 +281,7 @@ struct StandaloneTestRunner {
             ("testFullLifecycleAccelMoveSettleCooldownIdle", SharedTests.testFullLifecycleAccelMoveSettleCooldownIdle),
             ("testGyroTriggerAndYawWrapAround", SharedTests.testGyroTriggerAndYawWrapAround),
             ("testWireProtocolRoundTripAndFragmentedStream", SharedTests.testWireProtocolRoundTripAndFragmentedStream),
+            ("testPitchAndBarometerTracking", SharedTests.testPitchAndBarometerTracking),
         ]
 
         var passed = 0
