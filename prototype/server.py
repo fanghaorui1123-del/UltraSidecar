@@ -29,7 +29,8 @@ from typing import Any
 ROOT_DIR = Path(__file__).resolve().parent
 WORKSPACE_DIR = ROOT_DIR.parent
 WEB_DIR = ROOT_DIR / "web"
-CERT_DIR = ROOT_DIR / "certs"
+CERT_DIR = Path(os.environ.get("ULTRASIDECAR_CERT_DIR", str(ROOT_DIR / "certs"))).expanduser()
+CLI_BUNDLED = ROOT_DIR.parent.parent / "MacOS" / "UltraSidecarCLI"
 CLI_RELEASE = WORKSPACE_DIR / "MacApp" / ".build" / "release" / "UltraSidecarCLI"
 CLI_DEBUG = WORKSPACE_DIR / "MacApp" / ".build" / "debug" / "UltraSidecarCLI"
 
@@ -73,10 +74,14 @@ def parse_strict_bool(raw: Any, name: str) -> bool:
 
 
 def resolve_cli() -> Path:
-    if CLI_RELEASE.exists():
-        return CLI_RELEASE
-    if CLI_DEBUG.exists():
-        return CLI_DEBUG
+    env_cli = os.environ.get("ULTRASIDECAR_CLI")
+    if env_cli:
+        p = Path(env_cli).expanduser()
+        if p.exists():
+            return p
+    for candidate in (CLI_BUNDLED, CLI_RELEASE, CLI_DEBUG):
+        if candidate.exists():
+            return candidate
     raise SystemExit("Error: UltraSidecarCLI not found. Build MacApp first.")
 
 
