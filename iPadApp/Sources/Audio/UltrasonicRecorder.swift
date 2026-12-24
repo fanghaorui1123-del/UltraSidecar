@@ -52,6 +52,7 @@ private final class PCMBufferAccumulator: @unchecked Sendable {
     private let lock = NSLock()
     private var samples: [Float] = []
     private let targetCount: Int
+    private var detectedSampleRate: Double = 0
     private var captureCompleted = false
     private var completionDelivered = false
     private var onComplete: (@Sendable ([Float]) -> Void)?
@@ -59,6 +60,13 @@ private final class PCMBufferAccumulator: @unchecked Sendable {
     init(targetCount: Int) {
         self.targetCount = max(1, targetCount)
         self.samples.reserveCapacity(self.targetCount)
+    }
+
+    var observedSampleRate: Double {
+        lock.lock()
+        let rate = detectedSampleRate
+        lock.unlock()
+        return rate
     }
 
     func setCompletion(_ handler: @escaping @Sendable ([Float]) -> Void) {
@@ -78,11 +86,14 @@ private final class PCMBufferAccumulator: @unchecked Sendable {
         }
     }
 
-    func append(contentsOf newSamples: [Float]) {
+    func append(contentsOf newSamples: [Float], sampleRate: Double = 0) {
         var callback: (@Sendable ([Float]) -> Void)?
         var result: [Float]?
 
         lock.lock()
+        if sampleRate > 0 && detectedSampleRate == 0 {
+            detectedSampleRate = sampleRate
+        }
         if !captureCompleted {
             let remaining = targetCount - samples.count
             if remaining > 0 {
@@ -137,8 +148,8 @@ public final class UltrasonicRecorder: ObservableObject {
     }
 
     #if os(iOS)
-    private let audioEngine = AVAudioEngine()
-    private let keepAlivePlayer = AVAudioPlayerNode()
+    private var audioEngine = AVAudioEngine()
+    private var keepAlivePlayer = AVAudioPlayerNode()
     private var keepAliveNodeAttached = false
     nonisolated(unsafe) private var interruptionObserver: NSObjectProtocol?
     private var activeAccumulator: PCMBufferAccumulator?
@@ -223,13 +234,7 @@ public final class UltrasonicRecorder: ObservableObject {
 
         try configureMeasurementAudioSession()
 
-        let inputNode = audioEngine.inputNode
-        let tapFormat = inputNode.outputFormat(forBus: 0)
-        guard tapFormat.sampleRate > 0, tapFormat.channelCount > 0 else {
-            throw UltrasonicRecorderError.invalidInputFormat
-        }
-
-        let hardwareRate = tapFormat.sampleRate
+        let (inputNode, tapFormat, hardwareRate) = try prepareValidInputNode()
         actualSampleRate = hardwareRate
         activeSampleRate = hardwareRate
         activeDurationSeconds = durationSeconds
@@ -259,6 +264,9 @@ public final class UltrasonicRecorder: ObservableObject {
                 activeAccumulator = nil
                 throw UltrasonicRecorderError.engineStartError(error.localizedDescription)
             }
+        }
+        if backgroundKeepAliveEnabled && keepAliveNodeAttached && !keepAlivePlayer.isPlaying {
+            keepAlivePlayer.play()
         }
 
         isRecording = true
@@ -300,7 +308,9 @@ public final class UltrasonicRecorder: ObservableObject {
         guard !samples.isEmpty else {
             throw UltrasonicRecorderError.emptyCapture
         }
-        return CapturedAudio(samples: samples, sampleRate: capturedRate)
+        let finalRate = accumulator.observedSampleRate > 0 ? accumulator.observedSampleRate : capturedRate
+        actualSampleRate = finalRate
+        return CapturedAudio(samples: samples, sampleRate: finalRate)
         #else
         throw UltrasonicRecorderError.unsupportedPlatform
         #endif
@@ -355,8 +365,60 @@ public final class UltrasonicRecorder: ObservableObject {
                     mono[idx] = sum * invCount
                 }
             }
-            accumulator.append(contentsOf: mono)
+            accumulator.append(contentsOf: mono, sampleRate: buffer.format.sampleRate)
         }
+    }
+
+    private func rebuildAudioEngine() {
+        if keepAliveNodeAttached {
+            keepAlivePlayer.stop()
+        }
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
+        audioEngine.reset()
+        audioEngine = AVAudioEngine()
+        keepAlivePlayer = AVAudioPlayerNode()
+        keepAliveNodeAttached = false
+        isKeepAliveActive = false
+    }
+
+    /// Ensures the RemoteIO input bus is enabled with a valid sample rate and channel count.
+    /// If `audioEngine` was previously started in output-only mode (or before mic permission was
+    /// granted), CoreAudio can report 0 Hz / 0 ch until the engine is reset and rebuilt.
+    private func prepareValidInputNode() throws -> (AVAudioInputNode, AVAudioFormat?, Double) {
+        func inspect(_ node: AVAudioInputNode) -> (AVAudioFormat?, Double) {
+            let outFmt = node.outputFormat(forBus: 0)
+            if outFmt.sampleRate > 0, outFmt.channelCount > 0 {
+                return (outFmt, outFmt.sampleRate)
+            }
+            let inFmt = node.inputFormat(forBus: 0)
+            if inFmt.sampleRate > 0, inFmt.channelCount > 0 {
+                return (inFmt, inFmt.sampleRate)
+            }
+            return (nil, 0)
+        }
+
+        var node = audioEngine.inputNode
+        var (fmt, rate) = inspect(node)
+        if fmt == nil {
+            rebuildAudioEngine()
+            try configureMeasurementAudioSession()
+            node = audioEngine.inputNode
+            (fmt, rate) = inspect(node)
+        }
+
+        if let fmt, rate > 0 {
+            return (node, fmt, rate)
+        }
+
+        // Last-resort fallback: let installTap(format: nil) negotiate native hardware format
+        // while using the active AVAudioSession sample rate as initial estimate.
+        let sessionRate = AVAudioSession.sharedInstance().sampleRate
+        if sessionRate > 0 {
+            return (node, nil, sessionRate)
+        }
+        throw UltrasonicRecorderError.invalidInputFormat
     }
 
     private func completeCapture(with samples: [Float]) {
@@ -387,6 +449,9 @@ public final class UltrasonicRecorder: ObservableObject {
                 mode: .measurement,
                 options: [.mixWithOthers, .defaultToSpeaker]
             )
+            if let builtInMic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+                try? session.setPreferredInput(builtInMic)
+            }
             try session.setPreferredSampleRate(WireProtocol.defaultSampleRate)
             try session.setPreferredIOBufferDuration(0.005)
             try session.setActive(true, options: [])
@@ -410,6 +475,9 @@ public final class UltrasonicRecorder: ObservableObject {
 
         do {
             try configureMeasurementAudioSession()
+            // Touch inputNode before starting the engine so RemoteIO initializes full-duplex I/O
+            // instead of disabling the input bus.
+            _ = audioEngine.inputNode
             ensureKeepAlivePlayerRunning()
             if !audioEngine.isRunning {
                 audioEngine.prepare()
