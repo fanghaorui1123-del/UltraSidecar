@@ -133,10 +133,10 @@ public final class BuiltInAudioEmitter: @unchecked Sendable {
     /// Emits the TDM ultrasonic burst to the built-in stereo speakers, temporarily boosting
     /// speaker volume (and unmuting) when `boostVolume` is true and restoring afterward.
     public func emit(
-        gain: Float = 0.55,
+        gain: Float = 0.90,
         preferBuiltIn: Bool = true,
         boostVolume: Bool = true,
-        targetVolume: Float = 0.85,
+        targetVolume: Float = 1.0,
         allowUnmute: Bool = true
     ) throws -> AudioOutputDevice {
         Self.emitLock.lock()
@@ -157,7 +157,7 @@ public final class BuiltInAudioEmitter: @unchecked Sendable {
         let volumeGuard = MacVolumeGuard(deviceID: device.id)
         return try volumeGuard.withBoostedVolume(enabled: boostVolume, targetVolume: targetVolume, allowUnmute: allowUnmute) {
             if boostVolume {
-                usleep(25_000)
+                usleep(45_000) // Allow speaker amplifier to settle at boosted volume before burst starts
             }
             try playBurst(on: device, gain: gain, requireExactDevice: preferBuiltIn)
             return device

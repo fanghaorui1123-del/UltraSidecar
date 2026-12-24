@@ -15,8 +15,8 @@ public enum WireProtocol {
     public static let defaultSampleRate: Double = 48_000.0
     public static let defaultCaptureDurationSeconds: TimeInterval = 1.20
     public static let defaultEmitDelayMs: Int = 120
-    public static let defaultTargetVolume: Float = 0.85
-    public static let defaultEmitGain: Float = 0.55
+    public static let defaultTargetVolume: Float = 1.0
+    public static let defaultEmitGain: Float = 0.90
 }
 
 public enum MessageType: String, Codable, Sendable, Equatable {

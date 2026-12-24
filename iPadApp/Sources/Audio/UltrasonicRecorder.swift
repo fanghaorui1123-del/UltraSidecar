@@ -3,6 +3,7 @@ import Foundation
 
 #if os(iOS)
 import AVFoundation
+import UIKit
 #endif
 
 public struct CapturedAudio: Sendable {
@@ -149,9 +150,11 @@ public final class UltrasonicRecorder: ObservableObject {
 
     #if os(iOS)
     private var audioEngine = AVAudioEngine()
-    private var keepAlivePlayer = AVAudioPlayerNode()
-    private var keepAliveNodeAttached = false
+    private var keepAliveAudioPlayer: AVAudioPlayer?
+    private var keepAliveWatchdogTask: Task<Void, Never>?
     nonisolated(unsafe) private var interruptionObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var routeChangeObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var backgroundObserver: NSObjectProtocol?
     private var activeAccumulator: PCMBufferAccumulator?
     private var captureContinuation: CheckedContinuation<[Float], Error>?
     private var activeSampleRate: Double = WireProtocol.defaultSampleRate
@@ -173,6 +176,12 @@ public final class UltrasonicRecorder: ObservableObject {
         #if os(iOS)
         if let interruptionObserver {
             NotificationCenter.default.removeObserver(interruptionObserver)
+        }
+        if let routeChangeObserver {
+            NotificationCenter.default.removeObserver(routeChangeObserver)
+        }
+        if let backgroundObserver {
+            NotificationCenter.default.removeObserver(backgroundObserver)
         }
         #endif
     }
@@ -251,10 +260,6 @@ public final class UltrasonicRecorder: ObservableObject {
             block: Self.makeAudioTap(accumulator: accumulator)
         )
 
-        if backgroundKeepAliveEnabled {
-            ensureKeepAlivePlayerRunning()
-        }
-
         if !audioEngine.isRunning {
             audioEngine.prepare()
             do {
@@ -265,8 +270,8 @@ public final class UltrasonicRecorder: ObservableObject {
                 throw UltrasonicRecorderError.engineStartError(error.localizedDescription)
             }
         }
-        if backgroundKeepAliveEnabled && keepAliveNodeAttached && !keepAlivePlayer.isPlaying {
-            keepAlivePlayer.play()
+        if backgroundKeepAliveEnabled {
+            ensureForcedKeepAlivePlayerRunning()
         }
 
         isRecording = true
@@ -329,11 +334,16 @@ public final class UltrasonicRecorder: ObservableObject {
 
         if isRecording {
             audioEngine.inputNode.removeTap(onBus: 0)
+            if audioEngine.isRunning {
+                audioEngine.stop()
+            }
         }
         activeAccumulator = nil
         isRecording = false
 
-        if !backgroundKeepAliveEnabled {
+        if backgroundKeepAliveEnabled {
+            ensureForcedKeepAlivePlayerRunning()
+        } else {
             stopEngineIfIdle()
         }
         #endif
@@ -370,17 +380,11 @@ public final class UltrasonicRecorder: ObservableObject {
     }
 
     private func rebuildAudioEngine() {
-        if keepAliveNodeAttached {
-            keepAlivePlayer.stop()
-        }
         if audioEngine.isRunning {
             audioEngine.stop()
         }
         audioEngine.reset()
         audioEngine = AVAudioEngine()
-        keepAlivePlayer = AVAudioPlayerNode()
-        keepAliveNodeAttached = false
-        isKeepAliveActive = false
     }
 
     /// Ensures the RemoteIO input bus is enabled with a valid sample rate and channel count.
@@ -429,11 +433,16 @@ public final class UltrasonicRecorder: ObservableObject {
         captureTimeoutTask = nil
 
         audioEngine.inputNode.removeTap(onBus: 0)
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
         activeAccumulator = nil
         isRecording = false
         statusMessage = String(format: "采集完成：%d 采样 @ %.0f Hz", samples.count, activeSampleRate)
 
-        if !backgroundKeepAliveEnabled {
+        if backgroundKeepAliveEnabled {
+            ensureForcedKeepAlivePlayerRunning()
+        } else {
             stopEngineIfIdle()
         }
 
@@ -465,73 +474,92 @@ public final class UltrasonicRecorder: ObservableObject {
         }
     }
 
-    private func startKeepAliveIfPossible() async {
-        guard backgroundKeepAliveEnabled else { return }
-        let granted = await requestMicrophonePermission()
-        guard granted else {
-            isKeepAliveActive = false
-            return
+    /// Generates an in-memory 1-second 48 kHz 16-bit mono WAV containing ultra-faint ±1 LSB dither
+    /// (~ -90 dBFS, played at volume 0.02 => ~ -124 dBFS, completely inaudible) so iPadOS never
+    /// optimizes away an all-zero buffer and strictly maintains the `UIBackgroundModes: audio` assertion.
+    private static func makeKeepAliveWavData() -> Data {
+        let sampleRate: UInt32 = 48_000
+        let sampleCount: Int = 48_000
+        let dataBytes: UInt32 = UInt32(sampleCount * 2)
+        var wav = Data(capacity: 44 + Int(dataBytes))
+
+        func appendLE<T: FixedWidthInteger>(_ v: T) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { wav.append(contentsOf: $0) }
         }
 
+        wav.append(contentsOf: "RIFF".utf8)
+        appendLE(UInt32(36) + dataBytes)
+        wav.append(contentsOf: "WAVE".utf8)
+        wav.append(contentsOf: "fmt ".utf8)
+        appendLE(UInt32(16))        // PCM fmt chunk size
+        appendLE(UInt16(1))         // PCM format
+        appendLE(UInt16(1))         // mono
+        appendLE(sampleRate)
+        appendLE(sampleRate * 2)    // byte rate
+        appendLE(UInt16(2))         // block align
+        appendLE(UInt16(16))        // bits per sample
+        wav.append(contentsOf: "data".utf8)
+        appendLE(dataBytes)
+
+        for i in 0..<sampleCount {
+            let sample: Int16 = (i & 1 == 0) ? 1 : -1
+            appendLE(sample)
+        }
+        return wav
+    }
+
+    private func startKeepAliveIfPossible() async {
+        guard backgroundKeepAliveEnabled else { return }
         do {
             try configureMeasurementAudioSession()
-            // Touch inputNode before starting the engine so RemoteIO initializes full-duplex I/O
-            // instead of disabling the input bus.
-            _ = audioEngine.inputNode
-            ensureKeepAlivePlayerRunning()
-            if !audioEngine.isRunning {
-                audioEngine.prepare()
-                try audioEngine.start()
-            }
-            if !keepAlivePlayer.isPlaying {
-                keepAlivePlayer.play()
-            }
-            isKeepAliveActive = true
+            ensureForcedKeepAlivePlayerRunning()
+            startKeepAliveWatchdog()
         } catch {
             isKeepAliveActive = false
             statusMessage = "后台保活启动失败：\(error.localizedDescription)"
         }
     }
 
-    private func ensureKeepAlivePlayerRunning() {
-        let format = audioEngine.mainMixerNode.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else { return }
-
-        if !keepAliveNodeAttached {
-            audioEngine.attach(keepAlivePlayer)
-            audioEngine.connect(keepAlivePlayer, to: audioEngine.mainMixerNode, format: format)
-            keepAliveNodeAttached = true
-        }
-
-        if !keepAlivePlayer.isPlaying {
-            // Loop a tiny silent buffer (zero energy) so iPadOS keeps the session alive for Sidecar.
-            let frameCapacity = AVAudioFrameCount(max(512, Int(format.sampleRate * 0.25)))
-            guard let silentBuffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCapacity) else {
-                return
+    private func ensureForcedKeepAlivePlayerRunning() {
+        guard backgroundKeepAliveEnabled else { return }
+        do {
+            try AVAudioSession.sharedInstance().setActive(true, options: [])
+            if keepAliveAudioPlayer == nil {
+                let player = try AVAudioPlayer(data: Self.makeKeepAliveWavData())
+                player.numberOfLoops = -1
+                player.volume = 0.02
+                player.prepareToPlay()
+                keepAliveAudioPlayer = player
             }
-            silentBuffer.frameLength = frameCapacity
-            if let channelData = silentBuffer.floatChannelData {
-                for ch in 0..<Int(format.channelCount) {
-                    memset(channelData[ch], 0, Int(frameCapacity) * MemoryLayout<Float>.size)
+            if let player = keepAliveAudioPlayer, !player.isPlaying {
+                player.play()
+            }
+            isKeepAliveActive = keepAliveAudioPlayer?.isPlaying == true
+        } catch {
+            isKeepAliveActive = false
+            statusMessage = "强制后台保活异常：\(error.localizedDescription)"
+        }
+    }
+
+    private func startKeepAliveWatchdog() {
+        keepAliveWatchdogTask?.cancel()
+        keepAliveWatchdogTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(15))
+                guard !Task.isCancelled, let self, self.backgroundKeepAliveEnabled else { break }
+                if self.keepAliveAudioPlayer?.isPlaying != true {
+                    self.ensureForcedKeepAlivePlayerRunning()
                 }
             }
-            keepAlivePlayer.stop()
-            keepAlivePlayer.volume = 0.0
-            keepAlivePlayer.scheduleBuffer(silentBuffer, at: nil, options: .loops, completionHandler: nil)
-            if audioEngine.isRunning {
-                keepAlivePlayer.play()
-            }
         }
-        isKeepAliveActive = true
     }
 
     private func stopKeepAlive() {
-        if keepAliveNodeAttached {
-            keepAlivePlayer.stop()
-            audioEngine.disconnectNodeOutput(keepAlivePlayer)
-            audioEngine.detach(keepAlivePlayer)
-            keepAliveNodeAttached = false
-        }
+        keepAliveWatchdogTask?.cancel()
+        keepAliveWatchdogTask = nil
+        keepAliveAudioPlayer?.stop()
+        keepAliveAudioPlayer = nil
         isKeepAliveActive = false
     }
 
@@ -561,14 +589,37 @@ public final class UltrasonicRecorder: ObservableObject {
                 case .began:
                     self.cancelCapture()
                     self.isKeepAliveActive = false
-                    self.statusMessage = "音频会话被系统中断"
+                    self.statusMessage = "音频会话被系统中断，等待恢复..."
                 case .ended:
                     if self.backgroundKeepAliveEnabled {
-                        await self.startKeepAliveIfPossible()
+                        try? self.configureMeasurementAudioSession()
+                        self.ensureForcedKeepAlivePlayerRunning()
                     }
                 @unknown default:
                     break
                 }
+            }
+        }
+
+        routeChangeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.backgroundKeepAliveEnabled else { return }
+                self.ensureForcedKeepAlivePlayerRunning()
+            }
+        }
+
+        backgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.backgroundKeepAliveEnabled else { return }
+                self.ensureForcedKeepAlivePlayerRunning()
             }
         }
     }

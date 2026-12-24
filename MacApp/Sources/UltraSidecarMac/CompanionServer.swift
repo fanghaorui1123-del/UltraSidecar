@@ -13,7 +13,7 @@ public final class CompanionServer: @unchecked Sendable {
         public var autoArrangeSidecar: Bool = true
         public var boostVolumeOnMeasure: Bool = true
         public var allowUnmuteOnMeasure: Bool = true
-        public var targetBoostVolume: Float = 0.85
+        public var targetBoostVolume: Float = 1.0
     }
 
     private static let maxConnections = 8
@@ -291,7 +291,7 @@ public final class CompanionServer: @unchecked Sendable {
             let boost = cfg.boostVolumeOnMeasure && (header.boostVolume ?? true)
             let requestedVol = (header.targetVolume?.isFinite == true) ? header.targetVolume! : cfg.targetBoostVolume
             let targetVol = max(0.05, min(requestedVol, cfg.targetBoostVolume))
-            let requestedGain = (header.gain?.isFinite == true) ? header.gain! : 0.55
+            let requestedGain = (header.gain?.isFinite == true) ? header.gain! : 0.90
             let gain = max(0.05, min(requestedGain, 1.0))
             let measurementID = header.measurementID
 

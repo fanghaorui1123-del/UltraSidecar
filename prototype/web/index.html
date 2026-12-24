@@ -180,8 +180,8 @@
 
       <div class="slider-row">
         <span>目标临时音量</span>
-        <input type="range" id="volSlider" min="0.40" max="1.00" step="0.05" value="0.85" />
-        <span id="volVal">85%</span>
+        <input type="range" id="volSlider" min="0.40" max="1.00" step="0.05" value="1.00" />
+        <span id="volVal">100%</span>
       </div>
     </div>
 
@@ -459,7 +459,7 @@
             method: 'POST',
             headers: apiHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({
-              gain: 0.55,
+              gain: 0.90,
               delay_ms: 120,
               boost_volume: boostVolChk.checked,
               target_volume: Number(volSlider.value),

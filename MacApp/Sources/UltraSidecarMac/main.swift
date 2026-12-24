@@ -10,7 +10,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, CompanionServerD
     private let statusMenuItem = NSMenuItem(title: "状态: 等待 iPad 连接...", action: nil, keyEquivalent: "")
     private let resultMenuItem = NSMenuItem(title: "最近测位: 暂无", action: nil, keyEquivalent: "")
     private let autoArrangeItem = NSMenuItem(title: "自动调整随航屏幕位置", action: #selector(toggleAutoArrange), keyEquivalent: "")
-    private let boostVolumeItem = NSMenuItem(title: "测位时临时调大音量并恢复 (85%)", action: #selector(toggleBoostVolume), keyEquivalent: "")
+    private let boostVolumeItem = NSMenuItem(title: "测位时临时满音量并恢复 (100%)", action: #selector(toggleBoostVolume), keyEquivalent: "")
     private let allowUnmuteItem = NSMenuItem(title: "允许测位时自动解除静音", action: #selector(toggleAllowUnmute), keyEquivalent: "")
     private let restoreLayoutItem = NSMenuItem(title: "恢复上次随航布局", action: #selector(restoreLayout), keyEquivalent: "z")
 
@@ -159,6 +159,8 @@ final class MenuBarController: NSObject, NSApplicationDelegate, CompanionServerD
     }
 }
 
+setbuf(stdout, nil)
+setbuf(stderr, nil)
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let controller = MenuBarController()

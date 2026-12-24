@@ -1,5 +1,6 @@
 import Foundation
 import CoreAudio
+import AudioToolbox
 
 /// Saves and temporarily boosts the Mac built-in speaker's output volume & mute state
 /// during ultrasonic positioning, guaranteeing restoration afterward.
@@ -24,7 +25,7 @@ public final class MacVolumeGuard: @unchecked Sendable {
     /// Original mute & volume settings are always restored before returning.
     public func withBoostedVolume<T>(
         enabled: Bool,
-        targetVolume: Float32 = 0.85,
+        targetVolume: Float32 = 1.0,
         allowUnmute: Bool = true,
         body: () throws -> T
     ) rethrows -> T {
@@ -147,6 +148,20 @@ public final class MacVolumeGuard: @unchecked Sendable {
     }
 
     private func writeVolume(_ value: Float32, element: UInt32) {
+        if element == kAudioObjectPropertyElementMain {
+            var vAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
+                mScope: kAudioDevicePropertyScopeOutput,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            var vSettable: DarwinBoolean = false
+            if AudioObjectHasProperty(deviceID, &vAddr),
+               AudioObjectIsPropertySettable(deviceID, &vAddr, &vSettable) == noErr,
+               vSettable.boolValue {
+                var v = value
+                _ = AudioObjectSetPropertyData(deviceID, &vAddr, 0, nil, UInt32(MemoryLayout<Float32>.size), &v)
+            }
+        }
         var addr = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyVolumeScalar,
             mScope: kAudioDevicePropertyScopeOutput,

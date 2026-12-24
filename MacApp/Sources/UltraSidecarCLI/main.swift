@@ -74,10 +74,10 @@ case "device-info":
     ))
 
 case "emit":
-    var gain: Float = 0.55
+    var gain: Float = 0.90
     var boostVolume = true
     var allowUnmute = true
-    var targetVolume: Float = 0.85
+    var targetVolume: Float = 1.0
     var preferBuiltIn = true
 
     var i = 2

@@ -1,6 +1,9 @@
 import Combine
 import Foundation
 import Network
+#if os(iOS)
+import UIKit
+#endif
 
 public enum ConnectionState: Equatable, Sendable {
     case idle
@@ -111,6 +114,9 @@ public final class MacCompanionClient: ObservableObject {
     private var connectTimeoutTask: Task<Void, Never>?
     private var activeMeasurementID: String?
     private var isStarted = false
+    #if os(iOS)
+    private var activeBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    #endif
 
     private var emitAckContinuation: CheckedContinuation<EmitAckMessage, Error>?
     private var emitAckTimeoutTask: Task<Void, Never>?
@@ -255,12 +261,35 @@ public final class MacCompanionClient: ObservableObject {
         isMeasuring = true
         lastErrorMessage = nil
         measuringStage = "准备音频"
+
+        #if os(iOS)
+        if activeBackgroundTaskID != .invalid {
+            UIApplication.shared.endBackgroundTask(activeBackgroundTaskID)
+            activeBackgroundTaskID = .invalid
+        }
+        activeBackgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "UltraSidecarMeasure") { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.activeBackgroundTaskID != .invalid else { return }
+                let id = self.activeBackgroundTaskID
+                self.activeBackgroundTaskID = .invalid
+                UIApplication.shared.endBackgroundTask(id)
+            }
+        }
+        #endif
+
         defer {
             if activeMeasurementID == measurementID {
                 activeMeasurementID = nil
             }
             isMeasuring = false
             measuringStage = nil
+            #if os(iOS)
+            if activeBackgroundTaskID != .invalid {
+                let id = activeBackgroundTaskID
+                activeBackgroundTaskID = .invalid
+                UIApplication.shared.endBackgroundTask(id)
+            }
+            #endif
         }
 
         let boostEnabled = autoVolumeBoostEnabled
