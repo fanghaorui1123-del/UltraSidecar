@@ -239,30 +239,12 @@ public final class UltrasonicRecorder: ObservableObject {
         activeAccumulator = accumulator
 
         inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: tapFormat) { buffer, _ in
-            guard let channelData = buffer.floatChannelData else { return }
-            let frameCount = Int(buffer.frameLength)
-            guard frameCount > 0 else { return }
-
-            let channels = Int(buffer.format.channelCount)
-            var mono = [Float](repeating: 0, count: frameCount)
-            if channels == 1 {
-                let ptr = channelData[0]
-                for idx in 0..<frameCount {
-                    mono[idx] = ptr[idx]
-                }
-            } else {
-                let invCount = 1.0 / Float(channels)
-                for idx in 0..<frameCount {
-                    var sum: Float = 0
-                    for ch in 0..<channels {
-                        sum += channelData[ch][idx]
-                    }
-                    mono[idx] = sum * invCount
-                }
-            }
-            accumulator.append(contentsOf: mono)
-        }
+        inputNode.installTap(
+            onBus: 0,
+            bufferSize: 1024,
+            format: tapFormat,
+            block: Self.makeAudioTap(accumulator: accumulator)
+        )
 
         if backgroundKeepAliveEnabled {
             ensureKeepAlivePlayerRunning()
@@ -348,6 +330,35 @@ public final class UltrasonicRecorder: ObservableObject {
     }
 
     #if os(iOS)
+    /// Constructed in a `nonisolated` static function so Swift 6 does NOT attach a `@MainActor`
+    /// queue assertion to the CoreAudio real-time tap block.
+    nonisolated private static func makeAudioTap(accumulator: PCMBufferAccumulator) -> AVAudioNodeTapBlock {
+        return { buffer, _ in
+            guard let channelData = buffer.floatChannelData else { return }
+            let frameCount = Int(buffer.frameLength)
+            guard frameCount > 0 else { return }
+
+            let channels = Int(buffer.format.channelCount)
+            var mono = [Float](repeating: 0, count: frameCount)
+            if channels == 1 {
+                let ptr = channelData[0]
+                for idx in 0..<frameCount {
+                    mono[idx] = ptr[idx]
+                }
+            } else {
+                let invCount = 1.0 / Float(channels)
+                for idx in 0..<frameCount {
+                    var sum: Float = 0
+                    for ch in 0..<channels {
+                        sum += channelData[ch][idx]
+                    }
+                    mono[idx] = sum * invCount
+                }
+            }
+            accumulator.append(contentsOf: mono)
+        }
+    }
+
     private func completeCapture(with samples: [Float]) {
         guard let continuation = captureContinuation else { return }
         captureContinuation = nil

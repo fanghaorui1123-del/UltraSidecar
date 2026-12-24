@@ -102,7 +102,6 @@ public final class MacCompanionClient: ObservableObject {
     public let motionTrigger: MotionTrigger
 
     private static let connectTimeoutSeconds: TimeInterval = 8.0
-    private let networkQueue = DispatchQueue(label: "com.ultrasidecar.network", qos: .userInitiated)
     private var browser: NWBrowser?
     private var connection: NWConnection?
     private var frameDecoder = WireFrameDecoder()
@@ -393,7 +392,7 @@ public final class MacCompanionClient: ObservableObject {
             }
         }
 
-        browser.start(queue: networkQueue)
+        browser.start(queue: .main)
     }
 
     private func connect(to endpoint: NWEndpoint) {
@@ -461,7 +460,7 @@ public final class MacCompanionClient: ObservableObject {
             }
         }
 
-        connection.start(queue: networkQueue)
+        connection.start(queue: .main)
     }
 
     private func handleDisconnect(reason: String) {

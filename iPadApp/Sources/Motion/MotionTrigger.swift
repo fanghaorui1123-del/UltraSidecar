@@ -55,13 +55,6 @@ public final class MotionTrigger: ObservableObject {
     #if canImport(CoreMotion) && !os(macOS)
     private let motionManager = CMMotionManager()
     private let altimeter = CMAltimeter()
-    private let queue: OperationQueue = {
-        let queue = OperationQueue()
-        queue.name = "com.ultrasidecar.motion"
-        queue.maxConcurrentOperationCount = 1
-        queue.qualityOfService = .userInteractive
-        return queue
-    }()
     #endif
 
     public init(config: MotionConfig = MotionConfig()) {
@@ -93,11 +86,9 @@ public final class MotionTrigger: ObservableObject {
 
         if CMAltimeter.isRelativeAltitudeAvailable() {
             isBarometerAvailable = true
-            altimeter.startRelativeAltitudeUpdates(to: queue) { [weak self] data, _ in
-                guard let altitude = data?.relativeAltitude.doubleValue, altitude.isFinite else { return }
-                Task { @MainActor [weak self] in
-                    self?.latestAltitudeM = altitude
-                }
+            altimeter.startRelativeAltitudeUpdates(to: .main) { [weak self] data, _ in
+                guard let self, let altitude = data?.relativeAltitude.doubleValue, altitude.isFinite else { return }
+                self.latestAltitudeM = altitude
             }
         } else {
             isBarometerAvailable = false
@@ -106,47 +97,33 @@ public final class MotionTrigger: ObservableObject {
         motionManager.deviceMotionUpdateInterval = 1.0 / Self.defaultSampleRateHz
         motionManager.startDeviceMotionUpdates(
             using: .xArbitraryZVertical,
-            to: queue
+            to: .main
         ) { [weak self] motion, error in
+            guard let self else { return }
             if let error {
-                let message = error.localizedDescription
-                Task { @MainActor [weak self] in
-                    self?.statusMessage = "IMU 错误：\(message)"
-                }
+                self.statusMessage = "IMU 错误：\(error.localizedDescription)"
                 return
             }
             guard let motion else { return }
 
-            let gx = motion.gravity.x
-            let gy = motion.gravity.y
-            let gz = motion.gravity.z
-            let pitch = Self.screenTiltDegrees(gravityX: gx, gravityY: gy, gravityZ: gz)
-
-            let timestamp = motion.timestamp
-            let ax = motion.userAcceleration.x
-            let ay = motion.userAcceleration.y
-            let az = motion.userAcceleration.z
-            let rx = motion.rotationRate.x
-            let ry = motion.rotationRate.y
-            let rz = motion.rotationRate.z
-            let yaw = motion.attitude.yaw
-
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let sample = IMUSample(
-                    timestamp: timestamp,
-                    userAccelX: ax,
-                    userAccelY: ay,
-                    userAccelZ: az,
-                    gyroX: rx,
-                    gyroY: ry,
-                    gyroZ: rz,
-                    yawRad: yaw,
-                    pitchDeg: pitch,
-                    altitudeM: self.latestAltitudeM
-                )
-                self.handle(sample)
-            }
+            let pitch = Self.screenTiltDegrees(
+                gravityX: motion.gravity.x,
+                gravityY: motion.gravity.y,
+                gravityZ: motion.gravity.z
+            )
+            let sample = IMUSample(
+                timestamp: motion.timestamp,
+                userAccelX: motion.userAcceleration.x,
+                userAccelY: motion.userAcceleration.y,
+                userAccelZ: motion.userAcceleration.z,
+                gyroX: motion.rotationRate.x,
+                gyroY: motion.rotationRate.y,
+                gyroZ: motion.rotationRate.z,
+                yawRad: motion.attitude.yaw,
+                pitchDeg: pitch,
+                altitudeM: self.latestAltitudeM
+            )
+            self.handle(sample)
         }
         isRunning = true
         #else

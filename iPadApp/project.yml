@@ -32,6 +32,7 @@ targets:
       path: Sources/App/Info.plist
       properties:
         CFBundleDisplayName: UltraSidecar
+        UILaunchScreen: {}
         NSBonjourServices:
           - _ultrasidecar._tcp
         UIBackgroundModes:
