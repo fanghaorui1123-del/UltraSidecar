@@ -140,7 +140,7 @@ public final class UltrasonicRecorder: ObservableObject {
     private let audioEngine = AVAudioEngine()
     private let keepAlivePlayer = AVAudioPlayerNode()
     private var keepAliveNodeAttached = false
-    private var interruptionObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var interruptionObserver: NSObjectProtocol?
     private var activeAccumulator: PCMBufferAccumulator?
     private var captureContinuation: CheckedContinuation<[Float], Error>?
     private var activeSampleRate: Double = WireProtocol.defaultSampleRate

@@ -178,7 +178,7 @@ public final class MotionTrigger: ObservableObject {
     /// - `0°`: upright vertical screen
     /// - `+90°`: lying flat face-up on desk (typical below Mac)
     /// - negative: tilted forward facing slightly down (typical elevated stand above Mac)
-    public static func screenTiltDegrees(gravityX: Double, gravityY: Double, gravityZ: Double) -> Double {
+    nonisolated public static func screenTiltDegrees(gravityX: Double, gravityY: Double, gravityZ: Double) -> Double {
         let gMag = (gravityX * gravityX + gravityY * gravityY + gravityZ * gravityZ).squareRoot()
         guard gMag > 1e-6 else { return 0.0 }
         let clamped = max(-1.0, min(1.0, -gravityZ / gMag))
