@@ -1,0 +1,347 @@
+import Foundation
+import Accelerate
+
+/// High-precision TDM Differential TDOA analyzer using Accelerate/vDSP.
+/// Because Left and Right emit the identical 17.8-19.3 kHz chirp separated by an exact
+/// DAC offset (`lrOffsetSeconds`), a single FFT matched filter produces crisp peaks for
+/// both channels with symmetric SNR and zero frequency-response bias.
+public struct TDOAAnalyzer: Sendable {
+    public init() {}
+
+    public func analyze(signal: [Float], sampleRate: Double, yawDeltaDeg: Double? = nil) -> MeasurementResult {
+        guard !signal.isEmpty, sampleRate >= 40_000 else {
+            return emptyResult(sampleRate: sampleRate)
+        }
+
+        let ref = AcousticSignalGenerator.applyHammingWindow(
+            AcousticSignalGenerator.generateChirp(sampleRate: sampleRate)
+        )
+        let env = matchedFilterEnvelope(signal: signal, reference: ref)
+        let noiseFloor = estimateNoiseFloor(env)
+
+        let lrOffset = Int((AcousticConfig.lrOffsetSeconds * sampleRate).rounded())
+        let pairPeriod = Int((AcousticConfig.pairPeriodSeconds * sampleRate).rounded())
+        let searchHalf = Int((0.015 * sampleRate).rounded()) // +/- 15 ms around expected pulse
+
+        // Find the strongest single peak in the recording as an initial anchor
+        var anchorIdx = 0
+        var anchorVal: Float = 0
+        for i in 0..<env.count {
+            if env[i] > anchorVal {
+                anchorVal = env[i]
+                anchorIdx = i
+            }
+        }
+        guard Double(anchorVal / noiseFloor) >= AcousticConfig.minSnrThreshold else {
+            return emptyResult(sampleRate: sampleRate)
+        }
+
+        // The anchor peak could be L or R of any of the 3 pairs (6 candidate hypotheses).
+        // Score each hypothesis by summing peak SNR across all 6 expected slots (3 L + 3 R).
+        var bestP0Left = anchorIdx
+        var bestHypothesisScore: Float = -1
+
+        for pairIdx in 0..<AcousticConfig.pairCount {
+            for isRight in [false, true] {
+                let candidateP0Left = anchorIdx - pairIdx * pairPeriod - (isRight ? lrOffset : 0)
+                var score: Float = 0
+                for p in 0..<AcousticConfig.pairCount {
+                    let lCenter = candidateP0Left + p * pairPeriod
+                    let rCenter = lCenter + lrOffset
+                    score += localMax(in: env, center: lCenter, halfWidth: searchHalf)
+                    score += localMax(in: env, center: rCenter, halfWidth: searchHalf)
+                }
+                if score > bestHypothesisScore {
+                    bestHypothesisScore = score
+                    bestP0Left = candidateP0Left
+                }
+            }
+        }
+
+        let maxDeltaSamples = (AcousticConfig.maxPhysicalDeltaMs / 1000.0) * sampleRate
+        var pairResults: [PairMeasurement] = []
+        var validDeltas: [Double] = []
+        var validSnrL: [Double] = []
+        var validSnrR: [Double] = []
+
+        for p in 0..<AcousticConfig.pairCount {
+            let lCenter = bestP0Left + p * pairPeriod
+            let rCenter = lCenter + lrOffset
+
+            let peakL = findFirstArrivalPeak(
+                env: env,
+                start: lCenter - searchHalf,
+                end: lCenter + searchHalf,
+                noiseFloor: noiseFloor
+            )
+            let peakR = findFirstArrivalPeak(
+                env: env,
+                start: rCenter - searchHalf,
+                end: rCenter + searchHalf,
+                noiseFloor: noiseFloor
+            )
+
+            if let pL = peakL, let pR = peakR {
+                let expectedR = pL.idx + Double(lrOffset)
+                // If Left is closer: L arrives earlier -> pL < pR - lrOffset -> delta < 0
+                let deltaSamples = pL.idx - (pR.idx - Double(lrOffset))
+                let deltaMs = (deltaSamples / sampleRate) * 1000.0
+                let isValid = abs(deltaSamples) <= maxDeltaSamples && expectedR > 0
+
+                pairResults.append(PairMeasurement(
+                    pairIndex: p,
+                    leftSample: pL.idx,
+                    rightSample: pR.idx,
+                    deltaSamples: deltaSamples,
+                    deltaMs: deltaMs,
+                    snrLeft: pL.snr,
+                    snrRight: pR.snr,
+                    valid: isValid
+                ))
+                if isValid {
+                    validDeltas.append(deltaSamples)
+                    validSnrL.append(pL.snr)
+                    validSnrR.append(pR.snr)
+                }
+            } else {
+                pairResults.append(PairMeasurement(
+                    pairIndex: p,
+                    leftSample: 0,
+                    rightSample: 0,
+                    deltaSamples: 0,
+                    deltaMs: 0,
+                    snrLeft: peakL?.snr ?? 0,
+                    snrRight: peakR?.snr ?? 0,
+                    valid: false
+                ))
+            }
+        }
+
+        guard !validDeltas.isEmpty else {
+            return MeasurementResult(
+                position: .uncertain,
+                confidence: 0,
+                deltaSamples: 0,
+                deltaMs: 0,
+                pathDiffCm: 0,
+                snrLeft: 0,
+                snrRight: 0,
+                validPairs: 0,
+                sampleRate: sampleRate,
+                pairs: pairResults
+            )
+        }
+
+        let sorted = validDeltas.sorted()
+        let medianDelta = sorted[sorted.count / 2]
+        let spread = sorted.last! - sorted.first!
+        let deltaMs = (medianDelta / sampleRate) * 1000.0
+        let pathDiffCm = (deltaMs / 1000.0) * 34_300.0
+        let avgSnrL = validSnrL.reduce(0, +) / Double(validSnrL.count)
+        let avgSnrR = validSnrR.reduce(0, +) / Double(validSnrR.count)
+
+        let pairScore = Double(validDeltas.count) / Double(AcousticConfig.pairCount)
+        let consistencyScore = max(0.0, 1.0 - (spread / 12.0))
+        let snrScore = min(1.0, min(avgSnrL, avgSnrR) / 25.0)
+        var confidence = max(0.0, min(1.0, 0.4 * pairScore + 0.35 * consistencyScore + 0.25 * snrScore))
+
+        var position: RelativePosition
+        if validDeltas.count < 2 && min(avgSnrL, avgSnrR) < 10.0 {
+            position = .uncertain
+        } else if spread > 12.0 && validDeltas.count == 2 {
+            position = .uncertain
+        } else if deltaMs < -AcousticConfig.centerThresholdMs {
+            position = .left
+        } else if deltaMs > AcousticConfig.centerThresholdMs {
+            position = .right
+        } else {
+            position = .center
+        }
+
+        // Optional weak tie-breaker from iPad pure-gyro relative yaw delta during move:
+        // If acoustic signal is near the center boundary and user clearly rotated inward >18 deg,
+        // slightly boost confidence when consistent.
+        if let yaw = yawDeltaDeg, abs(yaw) >= 18.0, position != .uncertain {
+            let yawSuggestsLeft = yaw < -18.0
+            let yawSuggestsRight = yaw > 18.0
+            if (position == .left && yawSuggestsLeft) || (position == .right && yawSuggestsRight) {
+                confidence = min(1.0, confidence + 0.05)
+            }
+        }
+
+        return MeasurementResult(
+            position: position,
+            confidence: (confidence * 1000).rounded() / 1000,
+            deltaSamples: (medianDelta * 100).rounded() / 100,
+            deltaMs: (deltaMs * 10000).rounded() / 10000,
+            pathDiffCm: (pathDiffCm * 100).rounded() / 100,
+            snrLeft: (avgSnrL * 10).rounded() / 10,
+            snrRight: (avgSnrR * 10).rounded() / 10,
+            validPairs: validDeltas.count,
+            sampleRate: sampleRate,
+            pairs: pairResults
+        )
+    }
+
+    // MARK: - DSP Primitives
+
+    private func emptyResult(sampleRate: Double) -> MeasurementResult {
+        MeasurementResult(
+            position: .uncertain,
+            confidence: 0,
+            deltaSamples: 0,
+            deltaMs: 0,
+            pathDiffCm: 0,
+            snrLeft: 0,
+            snrRight: 0,
+            validPairs: 0,
+            sampleRate: sampleRate,
+            pairs: []
+        )
+    }
+
+    private func nextPowerOfTwo(_ n: Int) -> Int {
+        var p = 1
+        while p < n { p <<= 1 }
+        return p
+    }
+
+    private func matchedFilterEnvelope(signal: [Float], reference: [Float]) -> [Float] {
+        let n = nextPowerOfTwo(signal.count + reference.count)
+        let log2n = vDSP_Length(round(log2(Double(n))))
+        guard let fftSetup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) else {
+            return []
+        }
+        defer { vDSP_destroy_fftsetup(fftSetup) }
+
+        var sigReal = [Float](repeating: 0, count: n)
+        var sigImag = [Float](repeating: 0, count: n)
+        for i in 0..<signal.count { sigReal[i] = signal[i] }
+
+        var refReal = [Float](repeating: 0, count: n)
+        var refImag = [Float](repeating: 0, count: n)
+        for i in 0..<reference.count { refReal[i] = reference[i] }
+
+        var outReal = [Float](repeating: 0, count: n)
+        var outImag = [Float](repeating: 0, count: n)
+
+        sigReal.withUnsafeMutableBufferPointer { srPtr in
+            sigImag.withUnsafeMutableBufferPointer { siPtr in
+                var sigSplit = DSPSplitComplex(realp: srPtr.baseAddress!, imagp: siPtr.baseAddress!)
+                vDSP_fft_zip(fftSetup, &sigSplit, 1, log2n, FFTDirection(kFFTDirection_Forward))
+
+                refReal.withUnsafeMutableBufferPointer { rrPtr in
+                    refImag.withUnsafeMutableBufferPointer { riPtr in
+                        var refSplit = DSPSplitComplex(realp: rrPtr.baseAddress!, imagp: riPtr.baseAddress!)
+                        vDSP_fft_zip(fftSetup, &refSplit, 1, log2n, FFTDirection(kFFTDirection_Forward))
+
+                        let half = n / 2
+                        for k in 0...half {
+                            let scale: Float = (k == 0 || k == half) ? 1.0 : 2.0
+                            let sr = srPtr[k], si = siPtr[k]
+                            let rr = rrPtr[k], ri = riPtr[k]
+                            outReal[k] = (sr * rr + si * ri) * scale
+                            outImag[k] = (si * rr - sr * ri) * scale
+                        }
+                    }
+                }
+            }
+        }
+
+        var envelope = [Float](repeating: 0, count: signal.count)
+        let invN = 1.0 / Float(n)
+        outReal.withUnsafeMutableBufferPointer { orPtr in
+            outImag.withUnsafeMutableBufferPointer { oiPtr in
+                var outSplit = DSPSplitComplex(realp: orPtr.baseAddress!, imagp: oiPtr.baseAddress!)
+                vDSP_fft_zip(fftSetup, &outSplit, 1, log2n, FFTDirection(kFFTDirection_Inverse))
+
+                for i in 0..<signal.count {
+                    envelope[i] = hypotf(orPtr[i] * invN, oiPtr[i] * invN)
+                }
+            }
+        }
+        return envelope
+    }
+
+    private func estimateNoiseFloor(_ env: [Float]) -> Float {
+        guard !env.isEmpty else { return 1e-9 }
+        let step = max(1, env.count / 2000)
+        var samples: [Float] = []
+        samples.reserveCapacity(env.count / step + 1)
+        var i = 0
+        while i < env.count {
+            samples.append(env[i])
+            i += step
+        }
+        samples.sort()
+        return max(samples[samples.count / 2], 1e-9)
+    }
+
+    private func localMax(in env: [Float], center: Int, halfWidth: Int) -> Float {
+        let lo = max(0, center - halfWidth)
+        let hi = min(env.count, center + halfWidth)
+        guard lo < hi else { return 0 }
+        var m: Float = 0
+        for i in lo..<hi {
+            if env[i] > m { m = env[i] }
+        }
+        return m
+    }
+
+    private func parabolicRefine(_ env: [Float], idx: Int) -> Double {
+        if idx <= 0 || idx >= env.count - 1 { return Double(idx) }
+        let y0 = Double(env[idx - 1])
+        let y1 = Double(env[idx])
+        let y2 = Double(env[idx + 1])
+        let denom = y0 - 2.0 * y1 + y2
+        if abs(denom) < 1e-12 { return Double(idx) }
+        let delta = 0.5 * (y0 - y2) / denom
+        return Double(idx) + max(-0.5, min(0.5, delta))
+    }
+
+    private func findFirstArrivalPeak(
+        env: [Float],
+        start: Int,
+        end: Int,
+        noiseFloor: Float
+    ) -> (idx: Double, peakVal: Float, snr: Double)? {
+        let s = max(1, start)
+        let e = min(env.count - 1, end)
+        guard s < e else { return nil }
+
+        var globalMax: Float = 0
+        var globalMaxIdx = s
+        for i in s..<e {
+            if env[i] > globalMax {
+                globalMax = env[i]
+                globalMaxIdx = i
+            }
+        }
+
+        let snr = Double(globalMax / noiseFloor)
+        guard snr >= AcousticConfig.minSnrThreshold else { return nil }
+
+        let threshold = max(noiseFloor * Float(AcousticConfig.minSnrThreshold), globalMax * 0.30)
+        let radius = 6
+        let scanStart = max(s + radius, 1)
+        let scanEnd = min(e - radius, env.count - 1)
+
+        if scanStart < scanEnd {
+            for i in scanStart..<scanEnd {
+                let val = env[i]
+                if val < threshold { continue }
+                var isLocalMax = true
+                for j in (i - radius)...(i + radius) {
+                    if env[j] > val {
+                        isLocalMax = false
+                        break
+                    }
+                }
+                if isLocalMax {
+                    return (parabolicRefine(env, idx: i), val, Double(val / noiseFloor))
+                }
+            }
+        }
+        return (parabolicRefine(env, idx: globalMaxIdx), globalMax, snr)
+    }
+}

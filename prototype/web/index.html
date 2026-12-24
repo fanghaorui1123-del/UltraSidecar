@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>UltraSidecar · 按需超声随航排屏</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --card: #141b2d;
+      --border: #24304d;
+      --text: #e8eefc;
+      --muted: #8ea0c4;
+      --left: #38bdf8;
+      --right: #fbbf24;
+      --center: #34d399;
+      --warn: #f87171;
+      --accent: #6366f1;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      justify-content: center;
+    }
+    .container {
+      width: 100%;
+      max-width: 680px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    h1 { font-size: 21px; margin: 0; font-weight: 700; }
+    .badges { display: flex; gap: 6px; flex-wrap: wrap; }
+    .badge {
+      font-size: 12px;
+      color: var(--muted);
+      background: var(--card);
+      border: 1px solid var(--border);
+      padding: 4px 10px;
+      border-radius: 999px;
+    }
+    .badge.ok { color: var(--center); border-color: rgba(52, 211, 153, 0.4); }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px;
+    }
+    .result-box { text-align: center; padding: 22px 16px; }
+    .pos-icon { font-size: 56px; line-height: 1.1; }
+    .pos-label { font-size: 28px; font-weight: 700; margin-top: 8px; }
+    .pos-sub { color: var(--muted); font-size: 14px; margin-top: 6px; }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-top: 18px;
+    }
+    .metric {
+      background: rgba(255,255,255,0.03);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px;
+      text-align: center;
+    }
+    .metric .k { font-size: 12px; color: var(--muted); }
+    .metric .v { font-size: 18px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .controls { display: flex; flex-direction: column; gap: 14px; }
+    .btn-row { display: flex; gap: 12px; }
+    button {
+      flex: 1;
+      border: none;
+      border-radius: 12px;
+      padding: 16px 20px;
+      font-size: 17px;
+      font-weight: 600;
+      cursor: pointer;
+      color: white;
+      background: var(--accent);
+      transition: opacity 0.15s, transform 0.1s;
+    }
+    button:active { transform: scale(0.98); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.secondary { background: #1e293b; border: 1px solid var(--border); }
+    .toggle-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 15px;
+      padding: 4px 0;
+    }
+    .toggle-row input[type="checkbox"] {
+      width: 22px;
+      height: 22px;
+      accent-color: var(--accent);
+    }
+    .slider-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 14px;
+      color: var(--muted);
+    }
+    .slider-row input[type="range"] { flex: 1; }
+    .log {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: var(--muted);
+      max-height: 160px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>UltraSidecar 按需排屏</h1>
+      <div class="badges">
+        <span class="badge" id="devBadge">连接中...</span>
+        <span class="badge" id="sidecarBadge">随航: 检测中</span>
+        <span class="badge" id="imuBadge">陀螺仪: 待激活</span>
+      </div>
+    </header>
+
+    <div class="card result-box">
+      <div class="pos-icon" id="posIcon">📡</div>
+      <div class="pos-label" id="posLabel">按需待机</div>
+      <div class="pos-sub" id="posSub">平时关闭麦克风 · 仅在随航刚连接或陀螺仪检测到搬动后测位一次</div>
+
+      <div class="metrics">
+        <div class="metric"><div class="k">时间差 Δt</div><div class="v" id="mDeltaMs">--</div></div>
+        <div class="metric"><div class="k">采样差 Δn</div><div class="v" id="mDeltaN">--</div></div>
+        <div class="metric"><div class="k">声程差</div><div class="v" id="mPathCm">--</div></div>
+        <div class="metric"><div class="k">左声道 SNR</div><div class="v" id="mSnrL">--</div></div>
+        <div class="metric"><div class="k">右声道 SNR</div><div class="v" id="mSnrR">--</div></div>
+        <div class="metric"><div class="k">有效对 / 置信度</div><div class="v" id="mConf">--</div></div>
+      </div>
+    </div>
+
+    <div class="card controls">
+      <div class="btn-row">
+        <button id="measureBtn">立即测位一次</button>
+        <button id="armImuBtn" class="secondary">激活陀螺仪感知</button>
+      </div>
+
+      <label class="toggle-row">
+        <span>随航连接时自动检测一次</span>
+        <input type="checkbox" id="autoOnConnectChk" checked />
+      </label>
+
+      <label class="toggle-row">
+        <span>后续仅在陀螺仪检测到搬动后测位</span>
+        <input type="checkbox" id="imuTriggerChk" checked />
+      </label>
+
+      <label class="toggle-row">
+        <span>测完自动调整随航屏幕位置（左 / 右 / 下）</span>
+        <input type="checkbox" id="autoArrangeChk" checked />
+      </label>
+
+      <label class="toggle-row">
+        <span>测位时临时调大 Mac 音量并恢复</span>
+        <input type="checkbox" id="boostVolChk" checked />
+      </label>
+
+      <div class="slider-row">
+        <span>目标临时音量</span>
+        <input type="range" id="volSlider" min="0.40" max="1.00" step="0.05" value="0.85" />
+        <span id="volVal">85%</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="log" id="logBox">待机中（麦克风已关闭）...</div>
+    </div>
+  </div>
+
+  <script>
+    const measureBtn = document.getElementById('measureBtn');
+    const armImuBtn = document.getElementById('armImuBtn');
+    const imuTriggerChk = document.getElementById('imuTriggerChk');
+    const autoOnConnectChk = document.getElementById('autoOnConnectChk');
+    const autoArrangeChk = document.getElementById('autoArrangeChk');
+    const boostVolChk = document.getElementById('boostVolChk');
+    const volSlider = document.getElementById('volSlider');
+    const volVal = document.getElementById('volVal');
+    const logBox = document.getElementById('logBox');
+    const devBadge = document.getElementById('devBadge');
+    const sidecarBadge = document.getElementById('sidecarBadge');
+    const imuBadge = document.getElementById('imuBadge');
+
+    let isRunning = false;
+    let lastHandledTriggerSeq = 0;
+
+    // Pure-gyro + linear-accel motion state machine (idle -> moving -> settled -> cooldown)
+    const imu = {
+      armed: false,
+      state: 'idle',
+      motionStartMs: 0,
+      stillStartMs: 0,
+      cooldownUntilMs: 0,
+      lastEventMs: 0,
+      yawDeltaDeg: 0
+    };
+
+    volSlider.addEventListener('input', () => {
+      volVal.textContent = `${Math.round(Number(volSlider.value) * 100)}%`;
+    });
+
+    function appendLog(msg) {
+      const ts = new Date().toTimeString().slice(0, 8);
+      logBox.textContent = `[${ts}] ${msg}\n` + logBox.textContent;
+    }
+
+    function updateSidecarBadge(name) {
+      if (name) {
+        sidecarBadge.textContent = `随航: ${name}`;
+        sidecarBadge.classList.add('ok');
+      } else {
+        sidecarBadge.textContent = '随航: 未连接';
+        sidecarBadge.classList.remove('ok');
+      }
+    }
+
+    async function loadInfo() {
+      try {
+        const res = await fetch('/api/info');
+        const info = await res.json();
+        devBadge.textContent = info.builtInName ? `Mac: ${info.builtInName}` : 'Mac 输出';
+        updateSidecarBadge(info.sidecarName);
+        if (typeof info.triggerSeq === 'number' && lastHandledTriggerSeq === 0) {
+          lastHandledTriggerSeq = info.triggerSeq;
+        }
+      } catch {
+        devBadge.textContent = '连接失败';
+      }
+    }
+    loadInfo();
+
+    async function ensureMotionPermission() {
+      if (imu.armed) return;
+      try {
+        if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+          const perm = await DeviceMotionEvent.requestPermission();
+          if (perm !== 'granted') {
+            imuBadge.textContent = '陀螺仪: 未授权';
+            return;
+          }
+        }
+        window.addEventListener('devicemotion', onDeviceMotion);
+        imu.armed = true;
+        imuBadge.textContent = '陀螺仪: 监听中';
+        imuBadge.classList.add('ok');
+        armImuBtn.textContent = '陀螺仪已就绪';
+        armImuBtn.disabled = true;
+        appendLog('陀螺仪感知已开启（麦克风保持关闭，搬动放稳后才按需唤醒超声）');
+      } catch {
+        imuBadge.textContent = '陀螺仪: 不可用';
+      }
+    }
+
+    function onDeviceMotion(e) {
+      if (!imuTriggerChk.checked || isRunning) return;
+      const now = performance.now();
+      const dt = imu.lastEventMs > 0 ? Math.min(0.1, (now - imu.lastEventMs) / 1000) : 0;
+      imu.lastEventMs = now;
+
+      const a = e.acceleration || { x: 0, y: 0, z: 0 };
+      const r = e.rotationRate || { alpha: 0, beta: 0, gamma: 0 };
+      const linAcc = Math.hypot(a.x || 0, a.y || 0, a.z || 0);
+      const rotMag = Math.hypot(r.alpha || 0, r.beta || 0, r.gamma || 0);
+      const isActive = linAcc > 1.5 || rotMag > 35.0;
+
+      if (imu.state === 'cooldown') {
+        if (now >= imu.cooldownUntilMs) {
+          imu.state = 'idle';
+          imuBadge.textContent = '陀螺仪: 监听中';
+        }
+        return;
+      }
+
+      if (imu.state === 'idle') {
+        if (isActive) {
+          if (imu.motionStartMs === 0) imu.motionStartMs = now;
+          imu.yawDeltaDeg += (r.alpha || 0) * dt;
+          if (now - imu.motionStartMs >= 200) {
+            imu.state = 'moving';
+            imu.stillStartMs = 0;
+            imuBadge.textContent = '陀螺仪: 移动中...';
+          }
+        } else {
+          imu.motionStartMs = 0;
+          imu.yawDeltaDeg = 0;
+        }
+      } else if (imu.state === 'moving') {
+        imu.yawDeltaDeg += (r.alpha || 0) * dt;
+        if (!isActive) {
+          if (imu.stillStartMs === 0) imu.stillStartMs = now;
+          if (now - imu.stillStartMs >= 1100) {
+            const yaw = imu.yawDeltaDeg;
+            imu.state = 'cooldown';
+            imu.cooldownUntilMs = now + 4000;
+            imu.motionStartMs = 0;
+            imu.stillStartMs = 0;
+            imu.yawDeltaDeg = 0;
+
+            let prelim = '位置变动';
+            if (yaw <= -15) prelim = `初判左侧 (Δψ=${yaw.toFixed(0)}°)`;
+            else if (yaw >= 15) prelim = `初判右侧 (Δψ=+${yaw.toFixed(0)}°)`;
+            imuBadge.textContent = `陀螺仪: ${prelim}`;
+            document.getElementById('posSub').textContent = `🧭 陀螺仪${prelim}，正在唤醒超声精测...`;
+            appendLog(`陀螺仪提醒 (${prelim}) -> 按需开启麦克风测位`);
+            runOnce(yaw);
+          }
+        } else {
+          imu.stillStartMs = 0;
+        }
+      }
+    }
+
+    // SSE: trigger once when Sidecar transitions from disconnected -> connected
+    function connectEventStream() {
+      const es = new EventSource('/api/events');
+      es.addEventListener('status', (e) => {
+        try {
+          const d = JSON.parse(e.data);
+          updateSidecarBadge(d.sidecarName);
+          if (typeof d.triggerSeq === 'number' && lastHandledTriggerSeq === 0) {
+            lastHandledTriggerSeq = d.triggerSeq;
+          }
+        } catch {}
+      });
+      es.addEventListener('trigger', (e) => {
+        try {
+          const d = JSON.parse(e.data);
+          if (d.sidecarName) updateSidecarBadge(d.sidecarName);
+          if (d.seq && d.seq <= lastHandledTriggerSeq) return;
+          if (d.seq) lastHandledTriggerSeq = d.seq;
+          if (autoOnConnectChk.checked) {
+            appendLog(`随航刚连接 (${d.sidecarName || 'Sidecar'}) -> 自动检测一次`);
+            runOnce();
+          }
+        } catch {}
+      });
+      es.onerror = () => {
+        es.close();
+        setTimeout(connectEventStream, 3000);
+      };
+    }
+    connectEventStream();
+
+    document.addEventListener('visibilitychange', async () => {
+      if (document.visibilityState !== 'visible' || !autoOnConnectChk.checked) return;
+      try {
+        const res = await fetch('/api/info');
+        const info = await res.json();
+        updateSidecarBadge(info.sidecarName);
+        const ageSec = (Date.now() / 1000) - (info.lastTriggerTs || 0);
+        if (info.triggerSeq > lastHandledTriggerSeq && ageSec >= 0 && ageSec <= 45) {
+          lastHandledTriggerSeq = info.triggerSeq;
+          appendLog('检测到随航刚连接 -> 自动检测一次');
+          runOnce();
+        }
+      } catch {}
+    });
+
+    // Opens mic strictly for durationMs, then immediately closes stream & AudioContext (no standby mic!)
+    async function captureOnceAndEmit(durationMs) {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          channelCount: 1,
+          sampleRate: 48000
+        }
+      });
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      const ctx = new AudioContextClass({ sampleRate: 48000 });
+      try {
+        if (ctx.state === 'suspended') await ctx.resume();
+        const sampleRate = ctx.sampleRate;
+        const pcm = await new Promise((resolve) => {
+          const source = ctx.createMediaStreamSource(stream);
+          const processor = ctx.createScriptProcessor(4096, 1, 1);
+          const chunks = [];
+          let totalLen = 0;
+
+          processor.onaudioprocess = (e) => {
+            const data = e.inputBuffer.getChannelData(0);
+            chunks.push(new Float32Array(data));
+            totalLen += data.length;
+          };
+
+          source.connect(processor);
+          processor.connect(ctx.destination);
+
+          fetch('/api/emit', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              gain: 0.55,
+              delay_ms: 120,
+              boost_volume: boostVolChk.checked,
+              target_volume: Number(volSlider.value),
+              prefer_builtin: true
+            })
+          }).catch(err => appendLog('发射失败: ' + err.message));
+
+          setTimeout(() => {
+            processor.disconnect();
+            source.disconnect();
+            const merged = new Float32Array(totalLen);
+            let offset = 0;
+            for (const c of chunks) {
+              merged.set(c, offset);
+              offset += c.length;
+            }
+            resolve(merged);
+          }, durationMs);
+        });
+        return { pcm, sampleRate };
+      } finally {
+        stream.getTracks().forEach(t => t.stop());
+        try { await ctx.close(); } catch {}
+      }
+    }
+
+    function renderResult(r) {
+      const map = {
+        left: { icon: '⬅️', label: 'Mac 左侧 (Left)', color: 'var(--left)' },
+        right: { icon: '➡️', label: 'Mac 右侧 (Right)', color: 'var(--right)' },
+        center: { icon: '⬇️', label: '正下方 / 居中 (Center)', color: 'var(--center)' },
+        uncertain: { icon: '⚠️', label: '信号不足 / 不确定', color: 'var(--warn)' }
+      };
+      const meta = map[r.position] || map.uncertain;
+      document.getElementById('posIcon').textContent = meta.icon;
+      const labelEl = document.getElementById('posLabel');
+      labelEl.textContent = meta.label;
+      labelEl.style.color = meta.color;
+
+      if (r.sidecarName) updateSidecarBadge(r.sidecarName);
+
+      const movedText = r.sidecarMoved
+        ? '✅ 已自动排屏 · 麦克风已关闭（等待下次陀螺仪提醒）'
+        : (r.position === 'uncertain' ? '未调整位置，请重试' : '测位完成 · 麦克风已关闭');
+      document.getElementById('posSub').textContent = movedText;
+
+      document.getElementById('mDeltaMs').textContent = `${r.deltaMs >= 0 ? '+' : ''}${r.deltaMs.toFixed(3)} ms`;
+      document.getElementById('mDeltaN').textContent = `${r.deltaSamples >= 0 ? '+' : ''}${r.deltaSamples.toFixed(1)}`;
+      document.getElementById('mPathCm').textContent = `${r.pathDiffCm >= 0 ? '+' : ''}${r.pathDiffCm.toFixed(1)} cm`;
+      document.getElementById('mSnrL').textContent = r.snrLeft.toFixed(1);
+      document.getElementById('mSnrR').textContent = r.snrRight.toFixed(1);
+      document.getElementById('mConf').textContent = `${r.validPulses}/3 · ${(r.confidence * 100).toFixed(0)}%`;
+    }
+
+    async function runOnce(yawDeltaDeg = null) {
+      if (isRunning) return;
+      isRunning = true;
+      measureBtn.disabled = true;
+      measureBtn.textContent = '测位中...';
+      try {
+        await ensureMotionPermission();
+        const { pcm, sampleRate } = await captureOnceAndEmit(1200);
+        const headers = {
+          'Content-Type': 'application/octet-stream',
+          'X-Sample-Rate': String(sampleRate),
+          'X-Auto-Arrange': autoArrangeChk.checked ? '1' : '0'
+        };
+        if (typeof yawDeltaDeg === 'number' && Number.isFinite(yawDeltaDeg)) {
+          headers['X-Yaw-Delta-Deg'] = yawDeltaDeg.toFixed(2);
+        }
+        const res = await fetch('/api/analyze', {
+          method: 'POST',
+          headers,
+          body: pcm.buffer
+        });
+        const data = await res.json();
+        if (data.error) throw new Error(data.error);
+        renderResult(data);
+        const tag = data.sidecarMoved ? ' · 已排屏' : '';
+        appendLog(`${data.position.toUpperCase()} | Δt=${data.deltaMs.toFixed(3)}ms | SNR=${data.snrLeft}/${data.snrRight} | ${data.validPulses}/3${tag} (麦克风已关闭)`);
+      } catch (err) {
+        appendLog('错误: ' + err.message);
+      } finally {
+        isRunning = false;
+        measureBtn.disabled = false;
+        measureBtn.textContent = '立即测位一次';
+      }
+    }
+
+    measureBtn.addEventListener('click', () => runOnce(null));
+    armImuBtn.addEventListener('click', ensureMotionPermission);
+  </script>
+</body>
+</html>

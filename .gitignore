@@ -1,0 +1,16 @@
+# macOS / Xcode / SwiftPM
+.DS_Store
+.build/
+.swiftpm/
+*.xcodeproj
+*.xcworkspace
+DerivedData/
+build/
+dist/
+*.ipa
+
+# Prototype compiled binary & runtime TLS certs
+prototype/acoustic_tool
+prototype/certs/
+__pycache__/
+*.pyc

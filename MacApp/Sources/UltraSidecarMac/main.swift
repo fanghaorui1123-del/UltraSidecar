@@ -1,0 +1,129 @@
+import AppKit
+import Foundation
+import UltraSidecarCore
+
+@MainActor
+final class MenuBarController: NSObject, NSApplicationDelegate, CompanionServerDelegate {
+    private var statusItem: NSStatusItem!
+    private let server = CompanionServer()
+
+    private let statusMenuItem = NSMenuItem(title: "状态: 等待 iPad 连接...", action: nil, keyEquivalent: "")
+    private let resultMenuItem = NSMenuItem(title: "最近测位: 暂无", action: nil, keyEquivalent: "")
+    private let autoArrangeItem = NSMenuItem(title: "自动调整随航屏幕位置", action: #selector(toggleAutoArrange), keyEquivalent: "")
+    private let boostVolumeItem = NSMenuItem(title: "测位时临时调大音量并恢复 (85%)", action: #selector(toggleBoostVolume), keyEquivalent: "")
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem.button?.title = "📡"
+
+        let menu = NSMenu()
+        statusMenuItem.isEnabled = false
+        resultMenuItem.isEnabled = false
+        menu.addItem(statusMenuItem)
+        menu.addItem(resultMenuItem)
+        menu.addItem(.separator())
+
+        let triggerItem = NSMenuItem(title: "立即测位 (通知 iPad)", action: #selector(triggerMeasure), keyEquivalent: "m")
+        triggerItem.target = self
+        menu.addItem(triggerItem)
+
+        let testEmitItem = NSMenuItem(title: "测试本机超声波发射", action: #selector(testEmit), keyEquivalent: "t")
+        testEmitItem.target = self
+        menu.addItem(testEmitItem)
+
+        menu.addItem(.separator())
+
+        autoArrangeItem.target = self
+        autoArrangeItem.state = .on
+        menu.addItem(autoArrangeItem)
+
+        boostVolumeItem.target = self
+        boostVolumeItem.state = .on
+        menu.addItem(boostVolumeItem)
+
+        menu.addItem(.separator())
+        let quitItem = NSMenuItem(title: "退出 UltraSidecar", action: #selector(quitApp), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        statusItem.menu = menu
+
+        server.delegate = self
+        do {
+            try server.start()
+        } catch {
+            statusMenuItem.title = "启动失败: \(error.localizedDescription)"
+        }
+    }
+
+    @objc private func triggerMeasure() {
+        server.sendRemoteTrigger()
+    }
+
+    @objc private func testEmit() {
+        server.testEmit()
+    }
+
+    @objc private func toggleAutoArrange() {
+        server.autoArrangeSidecar.toggle()
+        autoArrangeItem.state = server.autoArrangeSidecar ? .on : .off
+    }
+
+    @objc private func toggleBoostVolume() {
+        server.boostVolumeOnMeasure.toggle()
+        boostVolumeItem.state = server.boostVolumeOnMeasure ? .on : .off
+    }
+
+    @objc private func quitApp() {
+        server.stop()
+        NSApplication.shared.terminate(nil)
+    }
+
+    // MARK: - CompanionServerDelegate
+
+    nonisolated func serverDidUpdateConnectionCount(_ count: Int) {
+        Task { @MainActor in
+            if count > 0 {
+                statusMenuItem.title = "状态: 已连接 \(count) 台 iPad"
+            } else {
+                statusMenuItem.title = "状态: 等待 iPad 连接..."
+            }
+        }
+    }
+
+    nonisolated func serverDidProduceMeasurement(_ result: MeasurementResult, sidecarMoved: Bool) {
+        Task { @MainActor in
+            let label: String
+            switch result.position {
+            case .left:
+                statusItem.button?.title = "📡⬅️"
+                label = "左侧"
+            case .right:
+                statusItem.button?.title = "📡➡️"
+                label = "右侧"
+            case .center:
+                statusItem.button?.title = "📡⬇️"
+                label = "正下方"
+            case .uncertain:
+                statusItem.button?.title = "📡⚠️"
+                label = "不确定"
+            }
+            let movedTag = sidecarMoved ? " · 已排屏" : ""
+            resultMenuItem.title = String(
+                format: "最近测位: %@ (Δt=%+.2fms, SNR=%.0f/%.0f, %d/3)%@",
+                label, result.deltaMs, result.snrLeft, result.snrRight, result.validPairs, movedTag
+            )
+            print("[UltraSidecarMac] \(resultMenuItem.title)")
+        }
+    }
+
+    nonisolated func serverDidLog(_ message: String) {
+        print("[UltraSidecarMac] \(message)")
+    }
+}
+
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+let controller = MenuBarController()
+app.delegate = controller
+app.run()
