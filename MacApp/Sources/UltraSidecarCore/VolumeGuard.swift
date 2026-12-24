@@ -19,23 +19,25 @@ public final class MacVolumeGuard: @unchecked Sendable {
         self.deviceID = deviceID
     }
 
-    /// Executes `body` while the target audio device is unmuted and raised to at least `targetVolume`.
+    /// Executes `body` while the target audio device is raised to at least `targetVolume`
+    /// (and unmuted when `allowUnmute` is true).
     /// Original mute & volume settings are always restored before returning.
     public func withBoostedVolume<T>(
         enabled: Bool,
         targetVolume: Float32 = 0.85,
+        allowUnmute: Bool = true,
         body: () throws -> T
     ) rethrows -> T {
         guard enabled else {
             return try body()
         }
         let clamped = max(0.05, min(1.0, targetVolume))
-        captureAndBoost(to: clamped)
+        captureAndBoost(to: clamped, allowUnmute: allowUnmute)
         defer { restore() }
         return try body()
     }
 
-    private func captureAndBoost(to target: Float32) {
+    private func captureAndBoost(to target: Float32, allowUnmute: Bool) {
         let muteMaster = readMute(element: kAudioObjectPropertyElementMain)
         var muteChannels: [(UInt32, UInt32)] = []
         for ch: UInt32 in 1...2 {
@@ -60,12 +62,14 @@ public final class MacVolumeGuard: @unchecked Sendable {
             volumeChannels: volumeChannels
         )
 
-        // Unmute if currently muted
-        if let m = muteMaster, m != 0 {
-            writeMute(0, element: kAudioObjectPropertyElementMain)
-        }
-        for (ch, m) in muteChannels where m != 0 {
-            writeMute(0, element: ch)
+        // Unmute if currently muted and allowed by local policy
+        if allowUnmute {
+            if let m = muteMaster, m != 0 {
+                writeMute(0, element: kAudioObjectPropertyElementMain)
+            }
+            for (ch, m) in muteChannels where m != 0 {
+                writeMute(0, element: ch)
+            }
         }
 
         // Only raise volume if lower than target (never lower user's volume if already louder)

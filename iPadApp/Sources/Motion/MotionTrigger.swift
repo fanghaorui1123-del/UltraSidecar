@@ -27,6 +27,9 @@ public struct MotionSettledContext: Sendable, Equatable {
 @MainActor
 public final class MotionTrigger: ObservableObject {
     public static let defaultSampleRateHz: Double = 25.0
+    /// Minimum interval between routine `@Published` UI telemetry updates (~8-10 Hz at 25 Hz IMU input).
+    /// State transitions and trigger events always publish immediately.
+    public static let telemetryPublishInterval: TimeInterval = 0.10
 
     @Published public private(set) var isRunning = false
     @Published public private(set) var state: MotionState = .idle
@@ -47,6 +50,7 @@ public final class MotionTrigger: ObservableObject {
 
     private var machine: MotionStateMachine
     private var latestAltitudeM: Double?
+    private var lastTelemetryPublishTimestamp: TimeInterval?
 
     #if canImport(CoreMotion) && !os(macOS)
     private let motionManager = CMMotionManager()
@@ -184,13 +188,29 @@ public final class MotionTrigger: ObservableObject {
     /// Exposed so tests or simulators can inject synthetic IMU samples if desired.
     public func handle(_ sample: IMUSample) {
         let update = machine.process(sample)
-        state = update.state
-        yawDeltaDeg = update.yawDeltaDeg
-        pitchDeg = update.pitchDeg
-        altitudeDeltaM = update.altitudeDeltaM
-        linearAccelG = update.linearAccelG
-        gyroRadPerSec = update.gyroRadPerSec
-        cooldownRemaining = update.cooldownRemaining
+        let stateChanged = (update.state != state)
+        let shouldPublishTelemetry: Bool
+        if let lastPublish = lastTelemetryPublishTimestamp {
+            shouldPublishTelemetry =
+                sample.timestamp < lastPublish ||
+                (sample.timestamp - lastPublish) >= Self.telemetryPublishInterval
+        } else {
+            shouldPublishTelemetry = true
+        }
+
+        if stateChanged {
+            state = update.state
+        }
+
+        if stateChanged || update.shouldTrigger || shouldPublishTelemetry {
+            lastTelemetryPublishTimestamp = sample.timestamp
+            yawDeltaDeg = update.yawDeltaDeg
+            pitchDeg = update.pitchDeg
+            altitudeDeltaM = update.altitudeDeltaM
+            linearAccelG = update.linearAccelG
+            gyroRadPerSec = update.gyroRadPerSec
+            cooldownRemaining = update.cooldownRemaining
+        }
 
         if update.shouldTrigger {
             let ctx = MotionSettledContext(
@@ -204,6 +224,7 @@ public final class MotionTrigger: ObservableObject {
     }
 
     private func applyResetPublishedState() {
+        lastTelemetryPublishTimestamp = nil
         state = .idle
         yawDeltaDeg = 0.0
         pitchDeg = nil

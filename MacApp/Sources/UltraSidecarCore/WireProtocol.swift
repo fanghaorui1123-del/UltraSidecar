@@ -5,10 +5,13 @@ import Foundation
 public enum WireProtocol {
     public static let bonjourServiceType = "_ultrasidecar._tcp"
     public static let bonjourDomain = "local."
+    public static let maxHeaderBytes: Int = 64 * 1024
+    public static let maxPayloadBytes: Int = 4 * 1024 * 1024
 
     public struct Header: Codable, Sendable {
         public let type: String
         public var payloadBytes: Int
+        public var measurementID: String?
 
         // trigger_emit fields (iPad -> Mac)
         public var delayMs: Int?

@@ -207,6 +207,20 @@
     let isRunning = false;
     let lastHandledTriggerSeq = 0;
 
+    const pageAuthToken = new URLSearchParams(window.location.search).get('token') || '';
+    function apiHeaders(extra = {}) {
+      const headers = { ...extra };
+      if (pageAuthToken) {
+        headers['X-Auth-Token'] = pageAuthToken;
+      }
+      return headers;
+    }
+    function apiUrl(path) {
+      if (!pageAuthToken) return path;
+      const sep = path.includes('?') ? '&' : '?';
+      return `${path}${sep}token=${encodeURIComponent(pageAuthToken)}`;
+    }
+
     const isAppleMotion = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
       (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
@@ -243,15 +257,18 @@
 
     async function loadInfo() {
       try {
-        const res = await fetch('/api/info');
+        const res = await fetch('/api/info', { headers: apiHeaders() });
         const info = await res.json();
+        if (!res.ok) {
+          throw new Error(info.error || `HTTP ${res.status}`);
+        }
         devBadge.textContent = info.builtInName ? `Mac: ${info.builtInName}` : 'Mac 输出';
         updateSidecarBadge(info.sidecarName);
         if (typeof info.triggerSeq === 'number' && lastHandledTriggerSeq === 0) {
           lastHandledTriggerSeq = info.triggerSeq;
         }
-      } catch {
-        devBadge.textContent = '连接失败';
+      } catch (err) {
+        devBadge.textContent = (err && err.message === 'Unauthorized') ? '未授权 (需 token)' : '连接失败';
       }
     }
     loadInfo();
@@ -359,7 +376,7 @@
 
     // SSE: trigger once when Sidecar transitions from disconnected -> connected
     function connectEventStream() {
-      const es = new EventSource('/api/events');
+      const es = new EventSource(apiUrl('/api/events'));
       es.addEventListener('status', (e) => {
         try {
           const d = JSON.parse(e.data);
@@ -391,7 +408,8 @@
     document.addEventListener('visibilitychange', async () => {
       if (document.visibilityState !== 'visible' || !autoOnConnectChk.checked) return;
       try {
-        const res = await fetch('/api/info');
+        const res = await fetch('/api/info', { headers: apiHeaders() });
+        if (!res.ok) return;
         const info = await res.json();
         updateSidecarBadge(info.sidecarName);
         const ageSec = (Date.now() / 1000) - (info.lastTriggerTs || 0);
@@ -403,7 +421,7 @@
       } catch {}
     });
 
-    // Opens mic strictly for durationMs, then immediately closes stream & AudioContext (no standby mic!)
+    // Opens mic strictly for durationMs, awaits /api/emit success, then immediately closes stream & AudioContext
     async function captureOnceAndEmit(durationMs) {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -416,27 +434,30 @@
       });
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
       const ctx = new AudioContextClass({ sampleRate: 48000 });
+      let source = null;
+      let processor = null;
+      let timerId = null;
       try {
         if (ctx.state === 'suspended') await ctx.resume();
         const sampleRate = ctx.sampleRate;
-        const pcm = await new Promise((resolve) => {
-          const source = ctx.createMediaStreamSource(stream);
-          const processor = ctx.createScriptProcessor(4096, 1, 1);
-          const chunks = [];
-          let totalLen = 0;
+        source = ctx.createMediaStreamSource(stream);
+        processor = ctx.createScriptProcessor(4096, 1, 1);
+        const chunks = [];
+        let totalLen = 0;
 
-          processor.onaudioprocess = (e) => {
-            const data = e.inputBuffer.getChannelData(0);
-            chunks.push(new Float32Array(data));
-            totalLen += data.length;
-          };
+        processor.onaudioprocess = (e) => {
+          const data = e.inputBuffer.getChannelData(0);
+          chunks.push(new Float32Array(data));
+          totalLen += data.length;
+        };
 
-          source.connect(processor);
-          processor.connect(ctx.destination);
+        source.connect(processor);
+        processor.connect(ctx.destination);
 
-          fetch('/api/emit', {
+        const emitPromise = (async () => {
+          const resp = await fetch('/api/emit', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: apiHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({
               gain: 0.55,
               delay_ms: 120,
@@ -444,11 +465,23 @@
               target_volume: Number(volSlider.value),
               prefer_builtin: true
             })
-          }).catch(err => appendLog('发射失败: ' + err.message));
+          });
+          let emitData = null;
+          try {
+            emitData = await resp.json();
+          } catch {
+            emitData = null;
+          }
+          if (!resp.ok || !emitData || emitData.ok !== true) {
+            const detail = (emitData && emitData.error) ? emitData.error : `HTTP ${resp.status}`;
+            throw new Error(`发射失败: ${detail}`);
+          }
+          return emitData;
+        })();
 
-          setTimeout(() => {
-            processor.disconnect();
-            source.disconnect();
+        const recordPromise = new Promise((resolve) => {
+          timerId = setTimeout(() => {
+            timerId = null;
             const merged = new Float32Array(totalLen);
             let offset = 0;
             for (const c of chunks) {
@@ -458,8 +491,13 @@
             resolve(merged);
           }, durationMs);
         });
+
+        const [, pcm] = await Promise.all([emitPromise, recordPromise]);
         return { pcm, sampleRate };
       } finally {
+        if (timerId !== null) clearTimeout(timerId);
+        if (processor) { try { processor.disconnect(); } catch {} }
+        if (source) { try { source.disconnect(); } catch {} }
         stream.getTracks().forEach(t => t.stop());
         try { await ctx.close(); } catch {}
       }
@@ -511,11 +549,11 @@
           await new Promise(r => setTimeout(r, 120));
         }
         const { pcm, sampleRate } = await captureOnceAndEmit(1200);
-        const headers = {
+        const headers = apiHeaders({
           'Content-Type': 'application/octet-stream',
           'X-Sample-Rate': String(sampleRate),
           'X-Auto-Arrange': autoArrangeChk.checked ? '1' : '0'
-        };
+        });
         if (typeof yawDeltaDeg === 'number' && Number.isFinite(yawDeltaDeg)) {
           headers['X-Yaw-Delta-Deg'] = yawDeltaDeg.toFixed(2);
         }
@@ -527,12 +565,20 @@
           headers,
           body: pcm.buffer
         });
-        const data = await res.json();
-        if (data.error) throw new Error(data.error);
+        let data = null;
+        try {
+          data = await res.json();
+        } catch {
+          data = null;
+        }
+        if (!res.ok || !data || data.error) {
+          throw new Error((data && data.error) ? data.error : `分析失败 (HTTP ${res.status})`);
+        }
         renderResult(data);
         const tag = data.sidecarMoved ? ' · 已排屏' : '';
         appendLog(`${data.position.toUpperCase()} | Δt=${data.deltaMs.toFixed(3)}ms | SNR=${data.snrLeft}/${data.snrRight} | ${data.validPulses}/3${tag} (麦克风已关闭)`);
       } catch (err) {
+        document.getElementById('posSub').textContent = `❌ ${err.message} · 麦克风已关闭`;
         appendLog('错误: ' + err.message);
       } finally {
         isRunning = false;

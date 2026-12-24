@@ -9,17 +9,22 @@ UltraSidecar Web Bridge Server
 """
 
 import argparse
+import hmac
 import http.server
 import json
+import math
 import os
 import queue
+import re
 import socket
 import ssl
 import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
 from pathlib import Path
+from typing import Any
 
 ROOT_DIR = Path(__file__).resolve().parent
 WORKSPACE_DIR = ROOT_DIR.parent
@@ -27,6 +32,44 @@ WEB_DIR = ROOT_DIR / "web"
 CERT_DIR = ROOT_DIR / "certs"
 CLI_RELEASE = WORKSPACE_DIR / "MacApp" / ".build" / "release" / "UltraSidecarCLI"
 CLI_DEBUG = WORKSPACE_DIR / "MacApp" / ".build" / "debug" / "UltraSidecarCLI"
+
+MAX_JSON_BYTES = 64 * 1024
+MAX_PCM_BYTES = 4 * 1024 * 1024
+_TOKEN_QUERY_RE = re.compile(r"([?&]token=)[^&\s\"']+", re.IGNORECASE)
+
+
+class ValidationError(ValueError):
+    """Raised when incoming HTTP headers, query parameters, or request bodies are invalid."""
+
+
+def parse_finite_float(
+    raw: Any,
+    name: str,
+    *,
+    min_value: float | None = None,
+    max_value: float | None = None,
+) -> float:
+    if isinstance(raw, bool) or raw is None:
+        raise ValidationError(f"Invalid {name}: expected finite number")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError(f"Invalid {name}: expected finite number") from exc
+    if not math.isfinite(value):
+        raise ValidationError(f"Invalid {name}: value must be finite")
+    if min_value is not None and value < min_value:
+        raise ValidationError(f"Invalid {name}: must be >= {min_value}")
+    if max_value is not None and value > max_value:
+        raise ValidationError(f"Invalid {name}: must be <= {max_value}")
+    return value
+
+
+def parse_strict_bool(raw: Any, name: str) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, int) and raw in (0, 1):
+        return bool(raw)
+    raise ValidationError(f"Invalid {name}: expected boolean")
 
 
 def resolve_cli() -> Path:
@@ -182,7 +225,8 @@ class UltrasonicHandler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args) -> None:
-        print(f"[{time.strftime('%H:%M:%S')}] {self.address_string()} - {format % args}")
+        rendered = _TOKEN_QUERY_RE.sub(r"\1***", format % args)
+        print(f"[{time.strftime('%H:%M:%S')}] {self.address_string()} - {rendered}")
 
     def send_json(self, data: dict, status: int = 200) -> None:
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
@@ -193,8 +237,45 @@ class UltrasonicHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _split_request_target(self) -> tuple[str, dict[str, list[str]]]:
+        parsed = urllib.parse.urlsplit(self.path)
+        return parsed.path, urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
+
+    def _require_api_auth(self, query: dict[str, list[str]], *, has_unread_body: bool = False) -> bool:
+        expected = self.server.auth_token
+        if not expected:
+            return True
+        provided = self.headers.get("X-Auth-Token")
+        if not provided:
+            tokens = query.get("token")
+            provided = tokens[0] if tokens else None
+        if isinstance(provided, str) and hmac.compare_digest(provided, expected):
+            return True
+        if has_unread_body:
+            self.close_connection = True
+        self.send_json({"ok": False, "error": "Unauthorized"}, status=401)
+        return False
+
+    def _parse_content_length(self, *, required: bool, max_bytes: int) -> int:
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None:
+            if required:
+                raise ValidationError("Missing Content-Length header")
+            return 0
+        try:
+            length = int(raw_length.strip(), 10)
+        except ValueError as exc:
+            raise ValidationError(f"Invalid Content-Length header: {raw_length!r}") from exc
+        if length < 0 or (required and length == 0):
+            raise ValidationError(f"Invalid Content-Length: {length}")
+        if length > max_bytes:
+            raise ValidationError(f"Payload too large: {length} bytes (max {max_bytes})")
+        return length
+
     def do_GET(self) -> None:
-        if self.path in ("/", "/index.html"):
+        route, query = self._split_request_target()
+
+        if route in ("/", "/index.html"):
             body = (WEB_DIR / "index.html").read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -203,18 +284,23 @@ class UltrasonicHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
 
-        elif self.path == "/api/info":
+        elif route == "/api/info":
+            if not self._require_api_auth(query):
+                return
             try:
                 dev = run_cli(self.server.cli_path, ["device-info"])
                 dev["lanIp"] = self.server.lan_ip
                 dev["port"] = self.server.server_port
                 dev["triggerSeq"] = self.server.hub.trigger_seq
                 dev["lastTriggerTs"] = self.server.hub.last_trigger_ts
+                dev["autoArrangeDisabled"] = bool(self.server.disable_auto_arrange)
                 self.send_json(dev)
             except Exception as e:
                 self.send_json({"error": str(e)}, status=500)
 
-        elif self.path == "/api/events":
+        elif route == "/api/events":
+            if not self._require_api_auth(query):
+                return
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
@@ -248,21 +334,57 @@ class UltrasonicHandler(http.server.BaseHTTPRequestHandler):
             self.send_error(404, "Not Found")
 
     def do_POST(self) -> None:
-        length = int(self.headers.get("Content-Length", "0"))
-        if self.path == "/api/trigger":
+        route, query = self._split_request_target()
+
+        if route.startswith("/api/") and not self._require_api_auth(query, has_unread_body=True):
+            return
+
+        if route == "/api/trigger":
+            try:
+                length = self._parse_content_length(required=False, max_bytes=MAX_JSON_BYTES)
+            except ValidationError as e:
+                self.close_connection = True
+                self.send_json({"ok": False, "error": str(e)}, status=400)
+                return
+            if length > 0:
+                _ = self.rfile.read(length)
             self.server.hub.broadcast("trigger", {"reason": "manual_api", "sidecarName": self.server.hub.last_sidecar_name})
             self.send_json({"ok": True, "seq": self.server.hub.trigger_seq})
 
-        elif self.path == "/api/emit":
+        elif route == "/api/emit":
+            try:
+                length = self._parse_content_length(required=False, max_bytes=MAX_JSON_BYTES)
+            except ValidationError as e:
+                self.close_connection = True
+                self.send_json({"ok": False, "error": str(e)}, status=400)
+                return
+
             try:
                 raw = self.rfile.read(length) if length > 0 else b"{}"
-                payload = json.loads(raw.decode("utf-8"))
-                gain = float(payload.get("gain", 0.55))
-                delay_ms = float(payload.get("delay_ms", 120))
-                boost_volume = bool(payload.get("boost_volume", True))
-                target_volume = float(payload.get("target_volume", 0.85))
-                prefer_builtin = bool(payload.get("prefer_builtin", True))
+                if length > 0 and len(raw) != length:
+                    raise ValidationError("Truncated request body")
+                try:
+                    payload = json.loads(raw.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise ValidationError(f"Malformed JSON body: {exc}") from exc
+                if not isinstance(payload, dict):
+                    raise ValidationError("JSON body must be an object")
 
+                gain = parse_finite_float(payload.get("gain", 0.55), "gain", min_value=0.05, max_value=1.0)
+                delay_ms = parse_finite_float(payload.get("delay_ms", 120), "delay_ms", min_value=0.0, max_value=5000.0)
+                boost_volume = parse_strict_bool(payload.get("boost_volume", True), "boost_volume")
+                target_volume = parse_finite_float(
+                    payload.get("target_volume", 0.85),
+                    "target_volume",
+                    min_value=0.05,
+                    max_value=1.0,
+                )
+                prefer_builtin = parse_strict_bool(payload.get("prefer_builtin", True), "prefer_builtin")
+            except ValidationError as e:
+                self.send_json({"ok": False, "error": str(e)}, status=400)
+                return
+
+            try:
                 if delay_ms > 0:
                     time.sleep(min(delay_ms, 1000.0) / 1000.0)
 
@@ -276,50 +398,101 @@ class UltrasonicHandler(http.server.BaseHTTPRequestHandler):
                     args.append("--default-device")
                 with self.server.emit_lock:
                     res = run_cli(self.server.cli_path, args)
-                self.send_json(res)
+                status = 200 if res.get("ok", True) else 500
+                self.send_json(res, status=status)
             except Exception as e:
                 self.send_json({"ok": False, "error": str(e)}, status=500)
 
-        elif self.path == "/api/analyze":
-            if length <= 0 or length > 20 * 1024 * 1024:
-                self.send_json({"error": f"Invalid PCM payload size: {length}"}, status=400)
-                return
+        elif route == "/api/analyze":
             try:
-                pcm_bytes = self.rfile.read(length)
-                sr = float(self.headers.get("X-Sample-Rate", "48000"))
-                auto_arrange = self.headers.get("X-Auto-Arrange", "1")
-                yaw_delta = self.headers.get("X-Yaw-Delta-Deg")
-                pitch_deg = self.headers.get("X-Pitch-Deg")
-                altitude_delta = self.headers.get("X-Altitude-Delta-M")
+                length = self._parse_content_length(required=True, max_bytes=MAX_PCM_BYTES)
+                if length < 4 or length % 4 != 0:
+                    raise ValidationError(f"Invalid PCM byte length {length}: must be >= 4 and a multiple of 4 (Float32)")
+
+                sr = parse_finite_float(
+                    self.headers.get("X-Sample-Rate", "48000"),
+                    "X-Sample-Rate",
+                    min_value=40000.0,
+                    max_value=96000.0,
+                )
+
+                raw_auto_arrange = self.headers.get("X-Auto-Arrange", "1").strip().lower()
+                if raw_auto_arrange in ("1", "true"):
+                    auto_arrange = "1"
+                elif raw_auto_arrange in ("0", "false"):
+                    auto_arrange = "0"
+                else:
+                    raise ValidationError(f"Invalid X-Auto-Arrange header: {raw_auto_arrange!r}")
+                if self.server.disable_auto_arrange:
+                    auto_arrange = "0"
+
+                yaw_delta: float | None = None
+                raw_yaw = self.headers.get("X-Yaw-Delta-Deg")
+                if raw_yaw is not None and raw_yaw.strip() != "":
+                    yaw_delta = parse_finite_float(raw_yaw, "X-Yaw-Delta-Deg", min_value=-3600.0, max_value=3600.0)
+
+                pitch_deg: float | None = None
+                raw_pitch = self.headers.get("X-Pitch-Deg")
+                if raw_pitch is not None and raw_pitch.strip() != "":
+                    pitch_deg = parse_finite_float(raw_pitch, "X-Pitch-Deg", min_value=-95.0, max_value=95.0)
+
+                altitude_delta: float | None = None
+                raw_altitude = self.headers.get("X-Altitude-Delta-M")
+                if raw_altitude is not None and raw_altitude.strip() != "":
+                    altitude_delta = parse_finite_float(
+                        raw_altitude,
+                        "X-Altitude-Delta-M",
+                        min_value=-10.0,
+                        max_value=10.0,
+                    )
+            except ValidationError as e:
+                self.close_connection = True
+                self.send_json({"error": str(e)}, status=400)
+                return
+
+            pcm_bytes = self.rfile.read(length)
+            if len(pcm_bytes) != length:
+                self.close_connection = True
+                self.send_json({"error": f"Truncated PCM body: expected {length} bytes, got {len(pcm_bytes)}"}, status=400)
+                return
+
+            try:
                 with tempfile.NamedTemporaryFile(suffix=".f32", delete=False) as tf:
                     tf.write(pcm_bytes)
                     tmp_path = tf.name
                 try:
                     cli_args = ["analyze", tmp_path, "--sample-rate", f"{sr:.1f}", "--auto-arrange", auto_arrange]
                     if yaw_delta is not None:
-                        cli_args += ["--yaw-delta", str(float(yaw_delta))]
+                        cli_args += ["--yaw-delta", f"{yaw_delta:.3f}"]
                     if pitch_deg is not None:
-                        cli_args += ["--pitch-deg", str(float(pitch_deg))]
+                        cli_args += ["--pitch-deg", f"{pitch_deg:.3f}"]
                     if altitude_delta is not None:
-                        cli_args += ["--altitude-delta", str(float(altitude_delta))]
-                    res = run_cli(self.server.cli_path, cli_args)
+                        cli_args += ["--altitude-delta", f"{altitude_delta:.4f}"]
+                    with self.server.arrange_lock:
+                        res = run_cli(self.server.cli_path, cli_args)
                 finally:
-                    os.unlink(tmp_path)
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
 
                 moved_str = " [已自动排屏]" if res.get("sidecarMoved") else ""
                 vpos = res.get("verticalPosition")
                 v_str = f" v={vpos}" if vpos and vpos != "unknown" else ""
                 p_str = f" pitch={res['pitchDeg']:+.1f}°" if res.get("pitchDeg") is not None else ""
+                pos_label = str(res.get("position", "uncertain")).upper()
+                valid_pairs = res.get("validPulses", res.get("validPairs", 0))
                 print(
-                    f"  => Result: {res['position'].upper():9s}{v_str}{p_str} | "
+                    f"  => Result: {pos_label:9s}{v_str}{p_str} | "
                     f"Δt={res['deltaMs']:+.3f}ms (Δn={res['deltaSamples']:+.2f}) | "
                     f"SNR L={res['snrLeft']:.1f} R={res['snrRight']:.1f} | "
-                    f"pairs={res['validPulses']}/3 conf={res['confidence']:.2f}{moved_str}"
+                    f"pairs={valid_pairs}/3 conf={res['confidence']:.2f}{moved_str}"
                 )
                 self.send_json(res)
             except Exception as e:
                 self.send_json({"error": str(e)}, status=500)
         else:
+            self.close_connection = True
             self.send_error(404, "Not Found")
 
 
@@ -328,14 +501,28 @@ class ReusableThreadingHTTPServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
     lan_ip: str = "127.0.0.1"
     cli_path: Path = CLI_RELEASE
-    hub: EventHub = EventHub()
-    emit_lock: threading.Lock = threading.Lock()
+    hub: EventHub
+    emit_lock: threading.Lock
+    arrange_lock: threading.Lock
+    auth_token: str | None = None
+    disable_auto_arrange: bool = False
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="UltraSidecar Web Bridge Server")
     parser.add_argument("--port", type=int, default=8443, help="HTTPS port (default: 8443)")
     parser.add_argument("--host", type=str, default="0.0.0.0", help="Bind host (default: 0.0.0.0)")
+    parser.add_argument(
+        "--auth-token",
+        type=str,
+        default=None,
+        help="Optional shared token required via X-Auth-Token header or ?token= query param on /api/* endpoints",
+    )
+    parser.add_argument(
+        "--disable-auto-arrange",
+        action="store_true",
+        help="Force --auto-arrange 0 regardless of client X-Auto-Arrange header",
+    )
     args = parser.parse_args()
 
     cli_path = resolve_cli()
@@ -349,6 +536,10 @@ def main() -> None:
     httpd.lan_ip = lan_ip
     httpd.cli_path = cli_path
     httpd.hub = hub
+    httpd.emit_lock = threading.Lock()
+    httpd.arrange_lock = threading.Lock()
+    httpd.auth_token = args.auth_token.strip() if args.auth_token and args.auth_token.strip() else None
+    httpd.disable_auto_arrange = bool(args.disable_auto_arrange)
 
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
@@ -362,6 +553,10 @@ def main() -> None:
     print(f"  Built-in Speaker: {dev.get('builtInName') or 'Not found'}")
     print(f"  Sidecar Display : {dev.get('sidecarName') or '未检测到 (连接后将自动触发测位)'}")
     print(f"  Acoustic Engine : {dev.get('mode')}")
+    if httpd.auth_token:
+        print("  API Auth Token  : Enabled (pass ?token=... in iPad Safari URL)")
+    if httpd.disable_auto_arrange:
+        print("  Auto-Arrange    : Disabled by --disable-auto-arrange")
     print("=" * 68)
 
     try:

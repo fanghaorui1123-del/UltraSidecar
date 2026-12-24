@@ -9,10 +9,45 @@ func printJSON<T: Encodable>(_ value: T) {
     }
 }
 
+func fail(_ message: String, code: Int32 = 1) -> Never {
+    fputs("\(message)\n", stderr)
+    exit(code)
+}
+
+func printUsage() {
+    fputs("""
+    Usage:
+      UltraSidecarCLI device-info
+      UltraSidecarCLI emit [--gain 0.55] [--boost-volume 1|0] [--allow-unmute 1|0] [--target-volume 0.85] [--default-device]
+      UltraSidecarCLI analyze <f32_pcm_path> [--sample-rate 48000] [--auto-arrange 0|1] [--yaw-delta deg] [--pitch-deg deg] [--altitude-delta m]
+    \n
+    """, stderr)
+}
+
+func parseBoolFlag(_ raw: String, name: String) -> Bool {
+    switch raw.lowercased() {
+    case "1", "true", "yes", "on": return true
+    case "0", "false", "no", "off": return false
+    default: fail("Invalid boolean value for \(name): \(raw)")
+    }
+}
+
+func parseFiniteDouble(_ raw: String, name: String, range: ClosedRange<Double>) -> Double {
+    guard let v = Double(raw), v.isFinite, range.contains(v) else {
+        fail("Invalid value for \(name): \(raw) (expected finite number in \(range.lowerBound)...\(range.upperBound))")
+    }
+    return v
+}
+
 let args = CommandLine.arguments
 guard args.count >= 2 else {
-    fputs("Usage: UltraSidecarCLI <device-info|emit|analyze> [options]\n", stderr)
+    printUsage()
     exit(1)
+}
+
+if args[1] == "--help" || args[1] == "-h" {
+    printUsage()
+    exit(0)
 }
 
 let emitter = BuiltInAudioEmitter()
@@ -21,6 +56,9 @@ let arranger = SidecarArranger()
 
 switch args[1] {
 case "device-info":
+    guard args.count == 2 else {
+        fail("Unexpected arguments for device-info")
+    }
     struct DeviceInfoResp: Codable {
         let builtInName: String?
         let defaultName: String?
@@ -38,6 +76,7 @@ case "device-info":
 case "emit":
     var gain: Float = 0.55
     var boostVolume = true
+    var allowUnmute = true
     var targetVolume: Float = 0.85
     var preferBuiltIn = true
 
@@ -45,19 +84,26 @@ case "emit":
     while i < args.count {
         switch args[i] {
         case "--gain":
-            if i + 1 < args.count, let v = Float(args[i + 1]) { gain = v }
+            guard i + 1 < args.count else { fail("Missing value for --gain") }
+            gain = Float(parseFiniteDouble(args[i + 1], name: "--gain", range: 0.05...1.0))
             i += 2
         case "--boost-volume":
-            if i + 1 < args.count { boostVolume = (args[i + 1] != "0" && args[i + 1].lowercased() != "false") }
+            guard i + 1 < args.count else { fail("Missing value for --boost-volume") }
+            boostVolume = parseBoolFlag(args[i + 1], name: "--boost-volume")
+            i += 2
+        case "--allow-unmute":
+            guard i + 1 < args.count else { fail("Missing value for --allow-unmute") }
+            allowUnmute = parseBoolFlag(args[i + 1], name: "--allow-unmute")
             i += 2
         case "--target-volume":
-            if i + 1 < args.count, let v = Float(args[i + 1]) { targetVolume = v }
+            guard i + 1 < args.count else { fail("Missing value for --target-volume") }
+            targetVolume = Float(parseFiniteDouble(args[i + 1], name: "--target-volume", range: 0.05...1.0))
             i += 2
         case "--default-device":
             preferBuiltIn = false
             i += 1
         default:
-            i += 1
+            fail("Unknown option for emit: \(args[i])")
         }
     }
 
@@ -66,13 +112,15 @@ case "emit":
             gain: gain,
             preferBuiltIn: preferBuiltIn,
             boostVolume: boostVolume,
-            targetVolume: targetVolume
+            targetVolume: targetVolume,
+            allowUnmute: allowUnmute
         )
         struct EmitResp: Codable {
             let ok: Bool
             let device: String
             let isBuiltIn: Bool
             let boostVolume: Bool
+            let allowUnmute: Bool
             let targetVolume: Float
         }
         printJSON(EmitResp(
@@ -80,21 +128,20 @@ case "emit":
             device: dev.name,
             isBuiltIn: dev.isBuiltIn,
             boostVolume: boostVolume,
+            allowUnmute: allowUnmute,
             targetVolume: targetVolume
         ))
     } catch {
-        fputs("Emit error: \(error.localizedDescription)\n", stderr)
-        exit(2)
+        fail("Emit error: \(error.localizedDescription)", code: 2)
     }
 
 case "analyze":
     guard args.count >= 3 else {
-        fputs("Usage: UltraSidecarCLI analyze <f32_pcm_path> [--sample-rate 48000] [--auto-arrange 1] [--yaw-delta deg] [--pitch-deg deg] [--altitude-delta m]\n", stderr)
-        exit(1)
+        fail("Usage: UltraSidecarCLI analyze <f32_pcm_path> [--sample-rate 48000] [--auto-arrange 0|1] [--yaw-delta deg] [--pitch-deg deg] [--altitude-delta m]")
     }
     let path = args[2]
     var sr = 48_000.0
-    var autoArrange = true
+    var autoArrange = false
     var yawDeltaDeg: Double? = nil
     var pitchDeg: Double? = nil
     var altitudeDeltaM: Double? = nil
@@ -103,27 +150,35 @@ case "analyze":
     while i < args.count {
         switch args[i] {
         case "--sample-rate":
-            if i + 1 < args.count, let v = Double(args[i + 1]) { sr = v }
+            guard i + 1 < args.count else { fail("Missing value for --sample-rate") }
+            sr = parseFiniteDouble(args[i + 1], name: "--sample-rate", range: 40_000...96_000)
             i += 2
         case "--auto-arrange":
-            if i + 1 < args.count { autoArrange = (args[i + 1] != "0" && args[i + 1].lowercased() != "false") }
+            guard i + 1 < args.count else { fail("Missing value for --auto-arrange") }
+            autoArrange = parseBoolFlag(args[i + 1], name: "--auto-arrange")
             i += 2
         case "--yaw-delta":
-            if i + 1 < args.count, let v = Double(args[i + 1]) { yawDeltaDeg = v }
+            guard i + 1 < args.count else { fail("Missing value for --yaw-delta") }
+            yawDeltaDeg = parseFiniteDouble(args[i + 1], name: "--yaw-delta", range: -3600...3600)
             i += 2
         case "--pitch-deg":
-            if i + 1 < args.count, let v = Double(args[i + 1]) { pitchDeg = v }
+            guard i + 1 < args.count else { fail("Missing value for --pitch-deg") }
+            pitchDeg = parseFiniteDouble(args[i + 1], name: "--pitch-deg", range: -95...95)
             i += 2
         case "--altitude-delta":
-            if i + 1 < args.count, let v = Double(args[i + 1]) { altitudeDeltaM = v }
+            guard i + 1 < args.count else { fail("Missing value for --altitude-delta") }
+            altitudeDeltaM = parseFiniteDouble(args[i + 1], name: "--altitude-delta", range: -10...10)
             i += 2
         default:
-            i += 1
+            fail("Unknown option for analyze: \(args[i])")
         }
     }
 
     do {
         let data = try Data(contentsOf: URL(fileURLWithPath: path))
+        guard data.count >= 4, data.count <= WireProtocol.maxPayloadBytes, data.count % MemoryLayout<Float>.size == 0 else {
+            fail("Invalid PCM file size: \(data.count) bytes (expected 4...\(WireProtocol.maxPayloadBytes), multiple of 4)", code: 2)
+        }
         let count = data.count / MemoryLayout<Float>.size
         var samples = [Float](repeating: 0, count: count)
         _ = samples.withUnsafeMutableBytes { data.copyBytes(to: $0, count: count * MemoryLayout<Float>.size) }
@@ -135,9 +190,11 @@ case "analyze":
             pitchDeg: pitchDeg,
             altitudeDeltaM: altitudeDeltaM
         )
-        var sidecarMoved = false
+        let outcome: ArrangeOutcome
         if autoArrange && res.position != .uncertain && res.validPairs >= 2 && res.confidence >= 0.55 {
-            sidecarMoved = arranger.arrangeSidecar(to: res.position)
+            outcome = arranger.arrangeSidecar(to: res.position)
+        } else {
+            outcome = res.position == .uncertain ? .uncertain : .notFound
         }
         let sidecarName = arranger.findSidecarDisplay()?.name
 
@@ -156,6 +213,7 @@ case "analyze":
             let validPulses: Int
             let sampleRate: Double
             let sidecarMoved: Bool
+            let arrangeStatus: String
             let sidecarName: String?
         }
 
@@ -173,15 +231,15 @@ case "analyze":
             snrRight: res.snrRight,
             validPulses: res.validPairs,
             sampleRate: res.sampleRate,
-            sidecarMoved: sidecarMoved,
+            sidecarMoved: outcome == .moved,
+            arrangeStatus: outcome.rawValue,
             sidecarName: sidecarName
         ))
     } catch {
-        fputs("Analyze error: \(error.localizedDescription)\n", stderr)
-        exit(2)
+        fail("Analyze error: \(error.localizedDescription)", code: 2)
     }
 
 default:
-    fputs("Unknown subcommand: \(args[1])\n", stderr)
-    exit(1)
+    printUsage()
+    fail("Unknown subcommand: \(args[1])")
 }

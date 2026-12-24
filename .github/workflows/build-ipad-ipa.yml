@@ -1,14 +1,22 @@
-name: Build iPad Companion IPA
+name: Build & Verify UltraSidecar
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - 'MacApp/**'
+      - 'iPadApp/**'
+      - 'prototype/**'
+      - '.github/workflows/build-ipad-ipa.yml'
   push:
     paths:
+      - 'MacApp/**'
       - 'iPadApp/**'
+      - 'prototype/**'
       - '.github/workflows/build-ipad-ipa.yml'
 
 jobs:
-  build-ipa:
+  verify-and-build:
     runs-on: macos-15
     steps:
       - name: Checkout repository
@@ -16,6 +24,32 @@ jobs:
 
       - name: Install XcodeGen
         run: brew install xcodegen
+
+      - name: Print toolchain versions
+        run: |
+          xcodebuild -version
+          swift --version
+          xcodegen --version
+          python3 --version
+
+      - name: Verify prototype server syntax
+        run: python3 -m py_compile prototype/server.py
+
+      - name: Build MacApp (Release) and run pure self-tests
+        working-directory: MacApp
+        run: |
+          swift build -c release
+          swift run UltraSidecarSelfTest --pure-only
+
+      - name: Run iPadApp standalone Swift 6 unit tests
+        run: |
+          swiftc -parse-as-library -swift-version 6 -DSTANDALONE_TEST_RUNNER \
+            iPadApp/Sources/Protocol/WireProtocol.swift \
+            iPadApp/Sources/Motion/MotionStateMachine.swift \
+            iPadApp/Tests/MotionStateMachineTests.swift \
+            -o /tmp/ultrasidecar_ipad_tests
+          /tmp/ultrasidecar_ipad_tests
+          rm -f /tmp/ultrasidecar_ipad_tests
 
       - name: Generate Xcode project
         working-directory: iPadApp

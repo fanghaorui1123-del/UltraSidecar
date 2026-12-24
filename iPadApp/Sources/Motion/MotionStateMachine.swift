@@ -123,12 +123,17 @@ public struct MotionUpdate: Sendable, Equatable {
 /// -> `cooldown` (`3.00s`)
 /// -> `idle`
 public struct MotionStateMachine: Sendable {
+    /// Maximum allowed interval between consecutive IMU samples before treating the gap
+    /// as an app suspension / background pause and resetting active timers.
+    public static let maxSampleGapSeconds: TimeInterval = 1.5
+
     public let config: MotionConfig
 
     public private(set) var state: MotionState = .idle
     public private(set) var yawDeltaDeg: Double = 0.0
     public private(set) var pitchDeg: Double?
     public private(set) var altitudeDeltaM: Double?
+    public private(set) var motionDuringCooldown = false
 
     private var motionStartTime: TimeInterval?
     private var stationaryStartTime: TimeInterval?
@@ -137,6 +142,9 @@ public struct MotionStateMachine: Sendable {
     private var baselineAltitudeM: Double?
     private var motionStartAltitudeM: Double?
     private var lastTimestamp: TimeInterval?
+    private var cooldownYawDeltaDeg: Double = 0.0
+    private var cooldownStartAltitudeM: Double?
+    private var cooldownAltitudeDeltaM: Double?
 
     public init(config: MotionConfig = MotionConfig()) {
         self.config = config
@@ -147,6 +155,7 @@ public struct MotionStateMachine: Sendable {
         yawDeltaDeg = 0.0
         pitchDeg = nil
         altitudeDeltaM = nil
+        motionDuringCooldown = false
         motionStartTime = nil
         stationaryStartTime = nil
         settledTime = nil
@@ -154,6 +163,9 @@ public struct MotionStateMachine: Sendable {
         baselineAltitudeM = nil
         motionStartAltitudeM = nil
         lastTimestamp = nil
+        cooldownYawDeltaDeg = 0.0
+        cooldownStartAltitudeM = nil
+        cooldownAltitudeDeltaM = nil
     }
 
     public mutating func process(_ sample: IMUSample) -> MotionUpdate {
@@ -178,6 +190,14 @@ public struct MotionStateMachine: Sendable {
                 cooldownRemaining: cooldownRemaining(at: lastTimestamp)
             )
         }
+
+        let hadLargeTimestampGap: Bool
+        if let previousTimestamp = lastTimestamp,
+           sample.timestamp - previousTimestamp > Self.maxSampleGapSeconds {
+            hadLargeTimestampGap = true
+        } else {
+            hadLargeTimestampGap = false
+        }
         lastTimestamp = sample.timestamp
 
         if let samplePitch = sample.pitchDeg, samplePitch.isFinite {
@@ -186,6 +206,10 @@ public struct MotionStateMachine: Sendable {
             } else {
                 pitchDeg = samplePitch
             }
+        }
+
+        if hadLargeTimestampGap {
+            handleTimestampGap(for: sample)
         }
 
         switch state {
@@ -275,6 +299,10 @@ public struct MotionStateMachine: Sendable {
                 if stationaryDuration >= config.settleDuration {
                     state = .settled
                     settledTime = sample.timestamp
+                    motionDuringCooldown = false
+                    cooldownYawDeltaDeg = 0.0
+                    cooldownStartAltitudeM = nil
+                    cooldownAltitudeDeltaM = nil
                     let finalYawDelta = yawDeltaDeg
                     let finalAltDelta = altitudeDeltaM
                     if let alt = sample.altitudeM, alt.isFinite {
@@ -311,46 +339,110 @@ public struct MotionStateMachine: Sendable {
         case .settled:
             // Transition immediately into cooldown on the sample following settlement.
             state = .cooldown
-            let remaining = cooldownRemaining(at: sample.timestamp)
-            if remaining <= 0 {
-                resetForIdle(keepingYaw: sample.yawRad, altitudeM: sample.altitudeM, timestamp: sample.timestamp)
-                return MotionUpdate(
-                    state: .idle,
-                    shouldTrigger: false,
-                    yawDeltaDeg: 0.0,
-                    pitchDeg: pitchDeg,
-                    altitudeDeltaM: nil,
-                    linearAccelG: accelMag,
-                    gyroRadPerSec: gyroMag,
-                    motionDuration: 0,
-                    stationaryDuration: 0,
-                    cooldownRemaining: 0
-                )
-            }
-
-            return MotionUpdate(
-                state: .cooldown,
-                shouldTrigger: false,
-                yawDeltaDeg: yawDeltaDeg,
-                pitchDeg: pitchDeg,
-                altitudeDeltaM: altitudeDeltaM,
-                linearAccelG: accelMag,
-                gyroRadPerSec: gyroMag,
-                motionDuration: 0,
-                stationaryDuration: 0,
-                cooldownRemaining: remaining
+            return handleCooldownSample(
+                sample,
+                accelMag: accelMag,
+                gyroMag: gyroMag,
+                isAboveThreshold: isAboveThreshold
             )
 
         case .cooldown:
-            let remaining = cooldownRemaining(at: sample.timestamp)
-            if remaining <= 0 {
-                resetForIdle(keepingYaw: sample.yawRad, altitudeM: sample.altitudeM, timestamp: sample.timestamp)
+            return handleCooldownSample(
+                sample,
+                accelMag: accelMag,
+                gyroMag: gyroMag,
+                isAboveThreshold: isAboveThreshold
+            )
+        }
+    }
+
+    private mutating func handleTimestampGap(for sample: IMUSample) {
+        switch state {
+        case .idle:
+            motionStartTime = nil
+            motionStartAltitudeM = nil
+            altitudeDeltaM = nil
+            yawDeltaDeg = 0.0
+            previousYawRad = sample.yawRad
+            if let alt = sample.altitudeM, alt.isFinite {
+                baselineAltitudeM = alt
+            }
+
+        case .moving:
+            // Reset stationary and motion duration timers so suspended time is never counted as continuous stillness.
+            stationaryStartTime = nil
+            motionStartTime = sample.timestamp
+            previousYawRad = sample.yawRad
+
+        case .settled, .cooldown:
+            // Clear stale pre-suspension cooldown motion; if cooldown has not yet elapsed, remaining wall-clock time is preserved.
+            motionDuringCooldown = false
+            cooldownYawDeltaDeg = 0.0
+            cooldownStartAltitudeM = nil
+            cooldownAltitudeDeltaM = nil
+            previousYawRad = sample.yawRad
+        }
+    }
+
+    private mutating func handleCooldownSample(
+        _ sample: IMUSample,
+        accelMag: Double,
+        gyroMag: Double,
+        isAboveThreshold: Bool
+    ) -> MotionUpdate {
+        if isAboveThreshold {
+            if !motionDuringCooldown {
+                motionDuringCooldown = true
+                cooldownStartAltitudeM = baselineAltitudeM ?? sample.altitudeM
+                cooldownAltitudeDeltaM = nil
+                if let prev = previousYawRad {
+                    cooldownYawDeltaDeg = Self.wrappedAngleDeltaRadians(from: prev, to: sample.yawRad) * (180.0 / .pi)
+                } else {
+                    cooldownYawDeltaDeg = 0.0
+                }
+            } else if let prev = previousYawRad {
+                cooldownYawDeltaDeg += Self.wrappedAngleDeltaRadians(from: prev, to: sample.yawRad) * (180.0 / .pi)
+            }
+            previousYawRad = sample.yawRad
+            if let alt = sample.altitudeM, alt.isFinite, let startAlt = cooldownStartAltitudeM {
+                cooldownAltitudeDeltaM = alt - startAlt
+            }
+        } else if motionDuringCooldown {
+            if let prev = previousYawRad {
+                cooldownYawDeltaDeg += Self.wrappedAngleDeltaRadians(from: prev, to: sample.yawRad) * (180.0 / .pi)
+            }
+            previousYawRad = sample.yawRad
+            if let alt = sample.altitudeM, alt.isFinite, let startAlt = cooldownStartAltitudeM {
+                cooldownAltitudeDeltaM = alt - startAlt
+            }
+        } else {
+            previousYawRad = sample.yawRad
+            if let alt = sample.altitudeM, alt.isFinite {
+                baselineAltitudeM = alt
+            }
+        }
+
+        let remaining = cooldownRemaining(at: sample.timestamp)
+        if remaining <= 0 {
+            if motionDuringCooldown {
+                state = .moving
+                yawDeltaDeg = cooldownYawDeltaDeg
+                motionStartAltitudeM = cooldownStartAltitudeM
+                altitudeDeltaM = cooldownAltitudeDeltaM
+                motionStartTime = sample.timestamp
+                stationaryStartTime = isAboveThreshold ? nil : sample.timestamp
+                settledTime = nil
+                motionDuringCooldown = false
+                cooldownYawDeltaDeg = 0.0
+                cooldownStartAltitudeM = nil
+                cooldownAltitudeDeltaM = nil
+                previousYawRad = sample.yawRad
                 return MotionUpdate(
-                    state: .idle,
+                    state: .moving,
                     shouldTrigger: false,
-                    yawDeltaDeg: 0.0,
+                    yawDeltaDeg: yawDeltaDeg,
                     pitchDeg: pitchDeg,
-                    altitudeDeltaM: nil,
+                    altitudeDeltaM: altitudeDeltaM,
                     linearAccelG: accelMag,
                     gyroRadPerSec: gyroMag,
                     motionDuration: 0,
@@ -359,29 +451,47 @@ public struct MotionStateMachine: Sendable {
                 )
             }
 
+            resetForIdle(keepingYaw: sample.yawRad, altitudeM: sample.altitudeM, timestamp: sample.timestamp)
             return MotionUpdate(
-                state: .cooldown,
+                state: .idle,
                 shouldTrigger: false,
-                yawDeltaDeg: yawDeltaDeg,
+                yawDeltaDeg: 0.0,
                 pitchDeg: pitchDeg,
-                altitudeDeltaM: altitudeDeltaM,
+                altitudeDeltaM: nil,
                 linearAccelG: accelMag,
                 gyroRadPerSec: gyroMag,
                 motionDuration: 0,
                 stationaryDuration: 0,
-                cooldownRemaining: remaining
+                cooldownRemaining: 0
             )
         }
+
+        return MotionUpdate(
+            state: .cooldown,
+            shouldTrigger: false,
+            yawDeltaDeg: motionDuringCooldown ? cooldownYawDeltaDeg : yawDeltaDeg,
+            pitchDeg: pitchDeg,
+            altitudeDeltaM: motionDuringCooldown ? cooldownAltitudeDeltaM : altitudeDeltaM,
+            linearAccelG: accelMag,
+            gyroRadPerSec: gyroMag,
+            motionDuration: 0,
+            stationaryDuration: 0,
+            cooldownRemaining: remaining
+        )
     }
 
     private mutating func resetForIdle(keepingYaw yawRad: Double, altitudeM: Double?, timestamp: TimeInterval) {
         state = .idle
         yawDeltaDeg = 0.0
         altitudeDeltaM = nil
+        motionDuringCooldown = false
         motionStartTime = nil
         stationaryStartTime = nil
         settledTime = nil
         motionStartAltitudeM = nil
+        cooldownYawDeltaDeg = 0.0
+        cooldownStartAltitudeM = nil
+        cooldownAltitudeDeltaM = nil
         if let alt = altitudeM, alt.isFinite {
             baselineAltitudeM = alt
         }

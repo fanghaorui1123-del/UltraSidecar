@@ -54,6 +54,7 @@ func synthesizeRecording(
     return sig
 }
 
+let pureOnly = CommandLine.arguments.contains("--pure-only")
 let analyzer = TDOAAnalyzer()
 
 // 1. Clean positions (TDM symmetric 17.8-19.3 kHz)
@@ -95,19 +96,77 @@ do {
     check(res.position == .left && err <= 1.5, "TDM Heavy Noise + Voice (-18): got=\(res.position.rawValue) delta=\(res.deltaSamples) err=\(String(format: "%.2f", err))")
 }
 
-// 4. WireProtocol round-trip
+// 3b. Single-pair strong signal must be rejected as uncertain (M1 regression guard)
+do {
+    let chirp = AcousticSignalGenerator.generateChirp(sampleRate: 48_000.0)
+    let lrOffset = Int((AcousticConfig.lrOffsetSeconds * 48_000.0).rounded())
+    var sig = [Float](repeating: 0, count: 48_000)
+    let startL = 8_000
+    let startR = startL + lrOffset + 20 // right +20 samples later
+    for i in 0..<chirp.count {
+        sig[startL + i] += chirp[i] * 0.6
+        sig[startR + i] += chirp[i] * 0.6
+    }
+    let res = analyzer.analyze(signal: sig, sampleRate: 48_000.0)
+    check(
+        res.validPairs == 1 && res.position == .uncertain && res.confidence < 0.50,
+        "Single-pair rejection: valid=\(res.validPairs) pos=\(res.position.rawValue) conf=\(res.confidence)"
+    )
+}
+
+// 3c. WireProtocol measurementID & emit_ack error round-trip
 do {
     var hdr = WireProtocol.Header(type: "trigger_emit")
+    hdr.measurementID = "meas-123"
     hdr.delayMs = 120
     hdr.boostVolume = true
     hdr.targetVolume = 0.85
     hdr.gain = 0.55
     let frame = try WireProtocol.encodeFrame(header: hdr, payload: Data([1, 2, 3, 4]))
-    let len = frame.prefix(4).withUnsafeBytes { Int(UInt32(bigEndian: $0.load(as: UInt32.self))) }
+    let len = frame.prefix(4).withUnsafeBytes { Int(UInt32(bigEndian: $0.loadUnaligned(as: UInt32.self))) }
     let decoded = try WireProtocol.decodeHeader(from: frame.subdata(in: 4..<(4 + len)))
-    check(decoded.type == "trigger_emit" && decoded.payloadBytes == 4 && decoded.boostVolume == true && decoded.targetVolume == 0.85, "WireProtocol frame round-trip")
+    var ack = WireProtocol.Header(type: "emit_ack")
+    ack.measurementID = "meas-123"
+    ack.ok = false
+    ack.error = "speaker unavailable"
+    let ackFrame = try WireProtocol.encodeFrame(header: ack)
+    let ackLen = ackFrame.prefix(4).withUnsafeBytes { Int(UInt32(bigEndian: $0.loadUnaligned(as: UInt32.self))) }
+    let decodedAck = try WireProtocol.decodeHeader(from: ackFrame.subdata(in: 4..<(4 + ackLen)))
+    check(
+        decoded.type == "trigger_emit" && decoded.measurementID == "meas-123" && decoded.payloadBytes == 4
+            && decodedAck.measurementID == "meas-123" && decodedAck.ok == false && decodedAck.error == "speaker unavailable",
+        "WireProtocol measurementID + error round-trip"
+    )
 } catch {
     check(false, "WireProtocol threw: \(error)")
+}
+
+// 3d. Even 2-pair median and time-based spread threshold (44.1 kHz safety)
+do {
+    // Construct 2-pair signal where pair 0 has delta = -16 and pair 1 has delta = -10 -> median = -13 (not -10!)
+    let sr = 48_000.0
+    let chirp = AcousticSignalGenerator.generateChirp(sampleRate: sr)
+    let lrOffset = Int((AcousticConfig.lrOffsetSeconds * sr).rounded())
+    let pairPeriod = Int((AcousticConfig.pairPeriodSeconds * sr).rounded())
+    var sig = [Float](repeating: 0, count: 48_000)
+    let base0 = 6_000
+    let base1 = base0 + pairPeriod
+    for i in 0..<chirp.count {
+        sig[base0 + i] += chirp[i] * 0.55
+        sig[base0 + lrOffset + 16 + i] += chirp[i] * 0.55
+        sig[base1 + i] += chirp[i] * 0.55
+        sig[base1 + lrOffset + 10 + i] += chirp[i] * 0.55
+    }
+    let res = analyzer.analyze(signal: sig, sampleRate: sr)
+    check(
+        res.validPairs == 2 && res.position == .left && abs(res.deltaSamples - (-13.0)) <= 1.0,
+        "2-pair even median: valid=\(res.validPairs) pos=\(res.position.rawValue) delta=\(res.deltaSamples)"
+    )
+
+    // Non-finite input samples should not crash or emit NaN
+    let badSig: [Float] = [.nan, .infinity, -.infinity, 0.0] + sig
+    let badRes = analyzer.analyze(signal: badSig, sampleRate: sr)
+    check(badRes.deltaSamples.isFinite && badRes.confidence.isFinite, "Non-finite PCM sanitization")
 }
 
 // 5. SidecarArranger geometry
@@ -142,16 +201,18 @@ do {
     )
 }
 
-// 6. Built-in speaker discovery & MacVolumeGuard dry-run
-do {
+// 6. Built-in speaker discovery & MacVolumeGuard dry-run (skipped on headless CI with --pure-only)
+if !pureOnly {
     let emitter = BuiltInAudioEmitter()
     let builtIn = emitter.findBuiltInSpeaker()
     check(builtIn != nil, "Built-in speaker discovery (\(builtIn?.name ?? "nil"))")
     if let dev = builtIn {
         let guardObj = MacVolumeGuard(deviceID: dev.id)
-        let ran = guardObj.withBoostedVolume(enabled: false, targetVolume: 0.85) { true }
+        let ran = guardObj.withBoostedVolume(enabled: false, targetVolume: 0.85, allowUnmute: false) { true }
         check(ran, "MacVolumeGuard no-op pass-through")
     }
+} else {
+    print("[SKIP] Hardware speaker checks (--pure-only)")
 }
 
 if failures > 0 {

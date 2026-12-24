@@ -4,15 +4,15 @@ struct ContentView: View {
     @ObservedObject var client: MacCompanionClient
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
-    private var motion: MotionTrigger { client.motionTrigger }
-    private var recorder: UltrasonicRecorder { client.recorder }
-    private var volumeGuard: VolumeAndGainGuard { client.volumeGuard }
-
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 20) {
-                    statusHeaderCard
+                    StatusHeaderCard(
+                        client: client,
+                        recorder: client.recorder,
+                        volumeGuard: client.volumeGuard
+                    )
 
                     if let errorMessage = client.lastErrorMessage {
                         errorBanner(errorMessage)
@@ -20,17 +20,20 @@ struct ContentView: View {
 
                     positionHeroCard
 
-                    metricsGridCard
+                    MetricsGridCard(
+                        client: client,
+                        recorder: client.recorder
+                    )
 
                     if horizontalSizeClass == .compact {
                         VStack(spacing: 16) {
-                            imuStatusCard
-                            controlsCard
+                            IMUStatusCard(motion: client.motionTrigger)
+                            ControlsCard(client: client, volumeGuard: client.volumeGuard)
                         }
                     } else {
                         HStack(alignment: .top, spacing: 20) {
-                            imuStatusCard
-                            controlsCard
+                            IMUStatusCard(motion: client.motionTrigger)
+                            ControlsCard(client: client, volumeGuard: client.volumeGuard)
                         }
                     }
 
@@ -53,66 +56,7 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Header & Alerts
-
-    private var statusHeaderCard: some View {
-        HStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(client.connectionState.displayText)
-                    .font(.headline)
-                HStack(spacing: 12) {
-                    Label(
-                        String(format: "%.0f Hz", recorder.actualSampleRate),
-                        systemImage: "waveform"
-                    )
-                    Label(
-                        client.backgroundKeepAliveEnabled ? "后台保活开" : "仅前台模式",
-                        systemImage: client.backgroundKeepAliveEnabled ? "bolt.fill" : "display"
-                    )
-                    if volumeGuard.isBoostActive {
-                        Label("已临时提音", systemImage: "speaker.wave.3.fill")
-                            .foregroundStyle(.orange)
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
-            Button {
-                client.reconnectNow()
-            } label: {
-                Label("重连", systemImage: "arrow.clockwise")
-                    .font(.subheadline.weight(.medium))
-            }
-            .buttonStyle(.bordered)
-
-            Button {
-                Task {
-                    await client.triggerMeasurementIfReady(yawDeltaDeg: 0.0, reason: .manual)
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    if client.isMeasuring {
-                        ProgressView()
-                            .tint(.white)
-                        Text(client.measuringStage ?? "测位中...")
-                    } else {
-                        Image(systemName: "dot.radiowaves.left.and.right")
-                        Text("立即测位")
-                    }
-                }
-                .font(.headline)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(!client.connectionState.isConnected || client.isMeasuring)
-        }
-        .padding(18)
-        .background(cardBackground)
-    }
+    // MARK: - Alerts & Connection Pill
 
     private var connectionPill: some View {
         HStack(spacing: 6) {
@@ -209,7 +153,7 @@ struct ContentView: View {
             }
         }
         .padding(22)
-        .background(cardBackground)
+        .background(CardBackground())
     }
 
     private func spatialDiagram(for position: DetectedPosition?) -> some View {
@@ -265,15 +209,172 @@ struct ContentView: View {
             )
     }
 
-    // MARK: - Telemetry Metrics
+    // MARK: - History
 
-    private var metricsGridCard: some View {
+    private var historyCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("最近测位记录")
+                .font(.headline)
+
+            ForEach(client.history.prefix(8)) { record in
+                HStack(spacing: 12) {
+                    Text(record.result.position.displayTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(positionColor(record.result.position))
+                        .frame(width: 56, alignment: .leading)
+                    Text(record.reason.rawValue)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(String(format: "Δt %+.2fms", record.result.deltaMs))
+                        .font(.caption.monospacedDigit())
+                    Text(String(format: "置信度 %.0f%%", record.result.confidence * 100))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(record.timestamp.formatted(date: .omitted, time: .standard))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.vertical, 4)
+            }
+        }
+        .padding(18)
+        .background(CardBackground())
+    }
+
+    // MARK: - Styling Helpers
+
+    private var connectionColor: Color {
+        switch client.connectionState {
+        case .connected:
+            return .green
+        case .searching, .connecting:
+            return .orange
+        case .disconnected:
+            return .red
+        case .idle:
+            return .gray
+        }
+    }
+
+    private var connectionShortLabel: String {
+        switch client.connectionState {
+        case .connected:
+            return "已连接"
+        case .searching:
+            return "搜索中"
+        case .connecting:
+            return "连接中"
+        case .disconnected:
+            return "已断开"
+        case .idle:
+            return "未启动"
+        }
+    }
+
+    private func positionColor(_ position: DetectedPosition?) -> Color {
+        guard let position else { return .secondary }
+        switch position {
+        case .left:
+            return .indigo
+        case .right:
+            return .teal
+        case .top:
+            return .mint
+        case .bottom, .center:
+            return .blue
+        case .uncertain:
+            return .orange
+        }
+    }
+}
+
+// MARK: - Child Cards (Direct @ObservedObject Subscriptions)
+
+private struct StatusHeaderCard: View {
+    @ObservedObject var client: MacCompanionClient
+    @ObservedObject var recorder: UltrasonicRecorder
+    @ObservedObject var volumeGuard: VolumeAndGainGuard
+
+    private var keepAliveTitle: String {
+        guard client.backgroundKeepAliveEnabled else {
+            return "仅前台模式"
+        }
+        return recorder.isKeepAliveActive ? "后台保活运行中" : "后台保活开"
+    }
+
+    var body: some View {
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(client.connectionState.displayText)
+                    .font(.headline)
+                HStack(spacing: 12) {
+                    Label(
+                        String(format: "%.0f Hz", recorder.actualSampleRate),
+                        systemImage: "waveform"
+                    )
+                    Label(
+                        keepAliveTitle,
+                        systemImage: client.backgroundKeepAliveEnabled ? "bolt.fill" : "display"
+                    )
+                    if volumeGuard.isBoostActive {
+                        Label("已提升输入增益", systemImage: "mic.fill")
+                            .foregroundStyle(.orange)
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            Button {
+                client.reconnectNow()
+            } label: {
+                Label("重连", systemImage: "arrow.clockwise")
+                    .font(.subheadline.weight(.medium))
+            }
+            .buttonStyle(.bordered)
+
+            Button {
+                Task {
+                    await client.triggerMeasurementIfReady(yawDeltaDeg: 0.0, reason: .manual)
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    if client.isMeasuring {
+                        ProgressView()
+                            .tint(.white)
+                        Text(client.measuringStage ?? "测位中...")
+                    } else {
+                        Image(systemName: "dot.radiowaves.left.and.right")
+                        Text("立即测位")
+                    }
+                }
+                .font(.headline)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(!client.connectionState.isConnected || client.isMeasuring)
+        }
+        .padding(18)
+        .background(CardBackground())
+    }
+}
+
+private struct MetricsGridCard: View {
+    @ObservedObject var client: MacCompanionClient
+    @ObservedObject var recorder: UltrasonicRecorder
+
+    private let columns = [
+        GridItem(.adaptive(minimum: 150), spacing: 14)
+    ]
+
+    var body: some View {
         let result = client.latestResult
-        let columns = [
-            GridItem(.adaptive(minimum: 150), spacing: 14)
-        ]
 
-        return VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("声学测距指标")
                 .font(.headline)
 
@@ -311,7 +412,7 @@ struct ContentView: View {
             }
         }
         .padding(18)
-        .background(cardBackground)
+        .background(CardBackground())
     }
 
     private func metricTile(title: String, value: String, subtitle: String) -> some View {
@@ -329,10 +430,25 @@ struct ContentView: View {
         .padding(12)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
+}
 
-    // MARK: - IMU & Controls
+private struct IMUStatusCard: View {
+    @ObservedObject var motion: MotionTrigger
 
-    private var imuStatusCard: some View {
+    private var imuColor: Color {
+        switch motion.state {
+        case .idle:
+            return .secondary
+        case .moving:
+            return .blue
+        case .settled:
+            return .green
+        case .cooldown:
+            return .orange
+        }
+    }
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("IMU 姿态触发")
@@ -406,10 +522,15 @@ struct ContentView: View {
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(cardBackground)
+        .background(CardBackground())
     }
+}
 
-    private var controlsCard: some View {
+private struct ControlsCard: View {
+    @ObservedObject var client: MacCompanionClient
+    @ObservedObject var volumeGuard: VolumeAndGainGuard
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("运行设置")
                 .font(.headline)
@@ -419,6 +540,18 @@ struct ContentView: View {
                     Text("自动 IMU 触发")
                         .font(.subheadline.weight(.medium))
                     Text("移动并放稳 1.2s 后自动发起超声测位")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Divider()
+
+            Toggle(isOn: $client.remoteTriggerEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("允许 Mac 远程触发测位")
+                        .font(.subheadline.weight(.medium))
+                    Text("响应 Mac 菜单栏发起的一键远程超声测位请求")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -442,7 +575,7 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("测位自动提音与恢复")
                         .font(.subheadline.weight(.medium))
-                    Text("测试前提高双端音量/增益，完成后立即恢复原值")
+                    Text("测试前提高 Mac 扬声器音量与 iPad 麦克风增益，完成后立即恢复")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -450,7 +583,7 @@ struct ContentView: View {
 
             if client.autoVolumeBoostEnabled {
                 HStack {
-                    Text("目标音量")
+                    Text("Mac 目标音量")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Slider(value: $client.targetVolume, in: 0.5...1.0, step: 0.05)
@@ -468,107 +601,17 @@ struct ContentView: View {
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(cardBackground)
+        .background(CardBackground())
     }
+}
 
-    // MARK: - History
-
-    private var historyCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("最近测位记录")
-                .font(.headline)
-
-            ForEach(client.history.prefix(8)) { record in
-                HStack(spacing: 12) {
-                    Text(record.result.position.displayTitle)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(positionColor(record.result.position))
-                        .frame(width: 56, alignment: .leading)
-                    Text(record.reason.rawValue)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text(String(format: "Δt %+.2fms", record.result.deltaMs))
-                        .font(.caption.monospacedDigit())
-                    Text(String(format: "置信度 %.0f%%", record.result.confidence * 100))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text(record.timestamp.formatted(date: .omitted, time: .standard))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(.vertical, 4)
-            }
-        }
-        .padding(18)
-        .background(cardBackground)
-    }
-
-    // MARK: - Styling Helpers
-
-    private var cardBackground: some View {
+private struct CardBackground: View {
+    var body: some View {
         RoundedRectangle(cornerRadius: 18, style: .continuous)
             .fill(Color(.secondarySystemGroupedBackground))
             .overlay(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.05), lineWidth: 1)
             )
-    }
-
-    private var connectionColor: Color {
-        switch client.connectionState {
-        case .connected:
-            return .green
-        case .searching, .connecting:
-            return .orange
-        case .disconnected:
-            return .red
-        case .idle:
-            return .gray
-        }
-    }
-
-    private var connectionShortLabel: String {
-        switch client.connectionState {
-        case .connected:
-            return "已连接"
-        case .searching:
-            return "搜索中"
-        case .connecting:
-            return "连接中"
-        case .disconnected:
-            return "已断开"
-        case .idle:
-            return "未启动"
-        }
-    }
-
-    private var imuColor: Color {
-        switch motion.state {
-        case .idle:
-            return .secondary
-        case .moving:
-            return .blue
-        case .settled:
-            return .green
-        case .cooldown:
-            return .orange
-        }
-    }
-
-    private func positionColor(_ position: DetectedPosition?) -> Color {
-        guard let position else { return .secondary }
-        switch position {
-        case .left:
-            return .indigo
-        case .right:
-            return .teal
-        case .top:
-            return .mint
-        case .bottom, .center:
-            return .blue
-        case .uncertain:
-            return .orange
-        }
     }
 }

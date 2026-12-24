@@ -10,7 +10,7 @@ public enum WireProtocol {
 
     public static let headerLengthFieldBytes = 4
     public static let maxHeaderBytes = 64 * 1024
-    public static let maxPayloadBytes = 8 * 1024 * 1024
+    public static let maxPayloadBytes = 4 * 1024 * 1024
 
     public static let defaultSampleRate: Double = 48_000.0
     public static let defaultCaptureDurationSeconds: TimeInterval = 1.20
@@ -86,6 +86,7 @@ public protocol WireMessage: Codable, Sendable, Equatable {
 
 public struct TriggerEmitMessage: WireMessage {
     public let type: MessageType
+    public let measurementID: String?
     public let delayMs: Int
     public let boostVolume: Bool
     public let targetVolume: Double
@@ -93,6 +94,7 @@ public struct TriggerEmitMessage: WireMessage {
     public let payloadBytes: Int
 
     public init(
+        measurementID: String? = nil,
         delayMs: Int = WireProtocol.defaultEmitDelayMs,
         boostVolume: Bool = true,
         targetVolume: Double = Double(WireProtocol.defaultTargetVolume),
@@ -100,6 +102,7 @@ public struct TriggerEmitMessage: WireMessage {
         payloadBytes: Int = 0
     ) {
         self.type = .triggerEmit
+        self.measurementID = measurementID
         self.delayMs = delayMs
         self.boostVolume = boostVolume
         self.targetVolume = targetVolume
@@ -110,6 +113,7 @@ public struct TriggerEmitMessage: WireMessage {
 
 public struct AnalyzePCMMessage: WireMessage {
     public let type: MessageType
+    public let measurementID: String?
     public let sampleRate: Double
     public let yawDeltaDeg: Double
     public let pitchDeg: Double?
@@ -117,6 +121,7 @@ public struct AnalyzePCMMessage: WireMessage {
     public let payloadBytes: Int
 
     public init(
+        measurementID: String? = nil,
         sampleRate: Double,
         yawDeltaDeg: Double,
         pitchDeg: Double? = nil,
@@ -124,6 +129,7 @@ public struct AnalyzePCMMessage: WireMessage {
         payloadBytes: Int
     ) {
         self.type = .analyzePCM
+        self.measurementID = measurementID
         self.sampleRate = sampleRate
         self.yawDeltaDeg = yawDeltaDeg
         self.pitchDeg = pitchDeg
@@ -136,24 +142,31 @@ public struct AnalyzePCMMessage: WireMessage {
 
 public struct EmitAckMessage: WireMessage {
     public let type: MessageType
+    public let measurementID: String?
     public let ok: Bool
     public let device: String
+    public let error: String?
     public let payloadBytes: Int
 
     public init(
+        measurementID: String? = nil,
         ok: Bool,
         device: String,
+        error: String? = nil,
         payloadBytes: Int = 0
     ) {
         self.type = .emitAck
+        self.measurementID = measurementID
         self.ok = ok
         self.device = device
+        self.error = error
         self.payloadBytes = payloadBytes
     }
 }
 
 public struct MeasureResultMessage: WireMessage {
     public let type: MessageType
+    public let measurementID: String?
     public let position: DetectedPosition
     public let confidence: Double
     public let deltaMs: Double
@@ -170,6 +183,7 @@ public struct MeasureResultMessage: WireMessage {
     public let payloadBytes: Int
 
     public init(
+        measurementID: String? = nil,
         position: DetectedPosition,
         confidence: Double,
         deltaMs: Double,
@@ -186,6 +200,7 @@ public struct MeasureResultMessage: WireMessage {
         payloadBytes: Int = 0
     ) {
         self.type = .measureResult
+        self.measurementID = measurementID
         self.position = position
         self.confidence = confidence
         self.deltaMs = deltaMs
@@ -320,10 +335,12 @@ public enum WireCodec {
         sampleRate: Double,
         yawDeltaDeg: Double,
         pitchDeg: Double? = nil,
-        altitudeDeltaM: Double? = nil
+        altitudeDeltaM: Double? = nil,
+        measurementID: String? = nil
     ) throws -> Data {
         let pcmData = encodePCMFloat32LE(samples)
         let header = AnalyzePCMMessage(
+            measurementID: measurementID,
             sampleRate: sampleRate,
             yawDeltaDeg: yawDeltaDeg,
             pitchDeg: pitchDeg,

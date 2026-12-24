@@ -246,6 +246,259 @@ private enum SharedTests {
         try expectApprox(trig.altitudeDeltaM ?? -999, 0.32, tolerance: 0.01, "barometer delta")
         try expect((trig.pitchDeg ?? 99) < 12.0, "pitch should converge near 8°")
     }
+
+    static func testWireProtocolMeasurementIDAndEmitErrorRoundTrip() throws {
+        try expectEqual(WireProtocol.maxPayloadBytes, 4 * 1024 * 1024, "maxPayloadBytes must match 4 MiB contract")
+
+        let id = "550E8400-E29B-41D4-A716-446655440000"
+        let trigger = TriggerEmitMessage(
+            measurementID: id,
+            delayMs: 120,
+            boostVolume: true,
+            targetVolume: 0.85,
+            gain: 0.55
+        )
+        let analyzeFrame = try WireCodec.encodeAnalyzePCM(
+            samples: [0.125, -0.375, 0.75, -0.125],
+            sampleRate: 48_000.0,
+            yawDeltaDeg: 24.5,
+            pitchDeg: -6.0,
+            altitudeDeltaM: 0.31,
+            measurementID: id
+        )
+
+        var ipadDecoder = WireFrameDecoder()
+        ipadDecoder.append(try WireCodec.encode(trigger))
+        ipadDecoder.append(analyzeFrame)
+        let ipadFrames = try ipadDecoder.drainFrames()
+        try expectEqual(ipadFrames.count, 2)
+
+        let decodedTrigger = try WireCodec.decodeIPadMessage(from: ipadFrames[0])
+        try expectEqual(decodedTrigger, .triggerEmit(trigger))
+        if case .triggerEmit(let msg) = decodedTrigger {
+            try expectEqual(msg.measurementID, id)
+        }
+
+        let decodedAnalyze = try WireCodec.decodeIPadMessage(from: ipadFrames[1])
+        guard case .analyzePCM(let analyzeHeader, _) = decodedAnalyze else {
+            throw AssertionFailure(description: "Expected analyze_pcm")
+        }
+        try expectEqual(analyzeHeader.measurementID, id)
+
+        let rejectedAck = EmitAckMessage(
+            measurementID: id,
+            ok: false,
+            device: "External Headphones",
+            error: "Built-in speakers unavailable"
+        )
+        let correlatedResult = MeasureResultMessage(
+            measurementID: id,
+            position: .right,
+            confidence: 0.91,
+            deltaMs: 0.42,
+            deltaSamples: 20.2,
+            pathDiffCm: 14.4,
+            snrLeft: 320.0,
+            snrRight: 490.0,
+            validPairs: 3,
+            sidecarMoved: true,
+            verticalPosition: .level,
+            verticalSource: "pitch",
+            pitchDeg: 22.0,
+            altitudeDeltaM: 0.01
+        )
+
+        var macDecoder = WireFrameDecoder()
+        macDecoder.append(try WireCodec.encode(rejectedAck))
+        macDecoder.append(try WireCodec.encode(correlatedResult))
+        let macFrames = try macDecoder.drainFrames()
+        try expectEqual(macFrames.count, 2)
+
+        let decodedAck = try WireCodec.decodeMacMessage(from: macFrames[0])
+        try expectEqual(decodedAck, .emitAck(rejectedAck))
+        if case .emitAck(let ack) = decodedAck {
+            try expectEqual(ack.measurementID, id)
+            try expectEqual(ack.ok, false)
+            try expectEqual(ack.error, "Built-in speakers unavailable")
+        }
+
+        let decodedResult = try WireCodec.decodeMacMessage(from: macFrames[1])
+        try expectEqual(decodedResult, .measureResult(correlatedResult))
+        if case .measureResult(let res) = decodedResult {
+            try expectEqual(res.measurementID, id)
+        }
+
+        // Legacy JSON without measurementID / error must decode cleanly as nil.
+        let legacyAckJSON = Data(#"{"type":"emit_ack","ok":true,"device":"MacBook Pro","payloadBytes":0}"#.utf8)
+        let legacyAck = try WireCodec.decodeMacMessage(from: WireFrame(headerData: legacyAckJSON))
+        if case .emitAck(let ack) = legacyAck {
+            try expectEqual(ack.measurementID, nil)
+            try expectEqual(ack.error, nil)
+            try expectEqual(ack.ok, true)
+        } else {
+            throw AssertionFailure(description: "Expected legacy emit_ack")
+        }
+
+        // Oversized payload (> 4 MiB) must be rejected.
+        let oversizedJSON = Data(#"{"type":"analyze_pcm","payloadBytes":4194305}"#.utf8)
+        var didRejectOversized = false
+        do {
+            _ = try WireCodec.peekEnvelope(from: oversizedJSON)
+        } catch WireProtocolError.payloadTooLarge(4_194_305) {
+            didRejectOversized = true
+        }
+        try expect(didRejectOversized, "payload > 4 MiB must throw payloadTooLarge")
+    }
+
+    static func testMotionDuringCooldownTriggersFollowUpMeasurement() throws {
+        var sm = MotionStateMachine()
+        let dt = 0.04
+        var t = 0.0
+
+        // Baseline idle at yaw = 0°, altitude = 0.0m.
+        _ = sm.process(IMUSample(timestamp: t, userAccelX: 0, userAccelY: 0, userAccelZ: 0, gyroX: 0, gyroY: 0, gyroZ: 0, yawRad: 0, altitudeM: 0.0))
+
+        // Move #1: rotate +30° to left over 0.32s.
+        let firstYawRad = 30.0 * .pi / 180.0
+        for step in 1...8 {
+            t += dt
+            let yaw = (Double(step) / 8.0) * firstYawRad
+            _ = sm.process(IMUSample(timestamp: t, userAccelX: 0.28, userAccelY: 0, userAccelZ: 0, gyroX: 0, gyroY: 0, gyroZ: 0, yawRad: yaw, altitudeM: 0.0))
+        }
+
+        // Settle for 1.24s -> first trigger fires.
+        var firstTrigger: MotionUpdate?
+        for _ in 1...31 {
+            t += dt
+            let u = sm.process(IMUSample(timestamp: t, userAccelX: 0, userAccelY: 0, userAccelZ: 0, gyroX: 0, gyroY: 0, gyroZ: 0, yawRad: firstYawRad, altitudeM: 0.0))
+            if u.shouldTrigger {
+                firstTrigger = u
+            }
+        }
+        guard let trig1 = firstTrigger else {
+            throw AssertionFailure(description: "Expected first settle trigger")
+        }
+        try expectApprox(trig1.yawDeltaDeg, 30.0, tolerance: 0.2, "first move yaw")
+
+        // Enter cooldown and stay still for 0.60s (15 samples).
+        for _ in 1...15 {
+            t += dt
+            let u = sm.process(IMUSample(timestamp: t, userAccelX: 0, userAccelY: 0, userAccelZ: 0, gyroX: 0, gyroY: 0, gyroZ: 0, yawRad: firstYawRad, altitudeM: 0.0))
+            try expectEqual(u.state, .cooldown)
+            try expect(!u.shouldTrigger)
+        }
+
+        // Rapid reposition DURING cooldown: move for 0.40s (10 samples) rotating -50° (from +30° to -20°) and +0.25m up.
+        let secondYawRad = -20.0 * .pi / 180.0
+        for step in 1...10 {
+            t += dt
+            let frac = Double(step) / 10.0
+            let yaw = firstYawRad + frac * (secondYawRad - firstYawRad)
+            let u = sm.process(IMUSample(timestamp: t, userAccelX: 0.32, userAccelY: 0, userAccelZ: 0, gyroX: 0, gyroY: 0, gyroZ: 0, yawRad: yaw, altitudeM: 0.25 * frac))
+            try expectEqual(u.state, .cooldown, "must remain in cooldown while timer active")
+            try expect(!u.shouldTrigger, "must not trigger during cooldown")
+        }
+
+        // Set down on desk for the rest of cooldown (~2.0s = 50 samples -> total 75 * 0.04s = 3.00s).
+        var postCooldownUpdate: MotionUpdate?
+        for _ in 1...52 {
+            t += dt
+            let u = sm.process(IMUSample(timestamp: t, userAccelX: 0, userAccelY: 0, userAccelZ: 0, gyroX: 0, gyroY: 0, gyroZ: 0, yawRad: secondYawRad, altitudeM: 0.25))
+            try expect(!u.shouldTrigger, "must not trigger immediately upon leaving cooldown")
+            if u.state != .cooldown {
+                postCooldownUpdate = u
+                break
+            }
+        }
+
+        guard let enteredMoving = postCooldownUpdate else {
+            throw AssertionFailure(description: "Expected cooldown to expire and transition to .moving")
+        }
+        try expectEqual(enteredMoving.state, .moving, "motion during cooldown must transition to .moving on cooldown expiry")
+        try expectApprox(enteredMoving.yawDeltaDeg, -50.0, tolerance: 0.2, "follow-up move must cleanly track cooldown yaw delta without move #1 carryover")
+        try expectApprox(enteredMoving.altitudeDeltaM ?? -999, 0.25, tolerance: 0.01, "follow-up move altitude delta")
+
+        // Before 1.20s of post-cooldown stillness (e.g. 25 samples = 1.00s), must still be .moving.
+        for _ in 1...25 {
+            t += dt
+            let u = sm.process(IMUSample(timestamp: t, userAccelX: 0, userAccelY: 0, userAccelZ: 0, gyroX: 0, gyroY: 0, gyroZ: 0, yawRad: secondYawRad, altitudeM: 0.25))
+            try expectEqual(u.state, .moving)
+            try expect(!u.shouldTrigger, "fresh stationary timer must wait full 1.20s after cooldown")
+        }
+
+        // Completing 1.20s post-cooldown stillness fires the follow-up measurement!
+        var secondTrigger: MotionUpdate?
+        for _ in 1...8 {
+            t += dt
+            let u = sm.process(IMUSample(timestamp: t, userAccelX: 0, userAccelY: 0, userAccelZ: 0, gyroX: 0, gyroY: 0, gyroZ: 0, yawRad: secondYawRad, altitudeM: 0.25))
+            if u.shouldTrigger {
+                secondTrigger = u
+            }
+        }
+        guard let trig2 = secondTrigger else {
+            throw AssertionFailure(description: "Expected follow-up settle trigger after cooldown move")
+        }
+        try expectEqual(trig2.state, .settled)
+        try expectApprox(trig2.yawDeltaDeg, -50.0, tolerance: 0.2, "follow-up triggered yaw")
+    }
+
+    static func testLargeTimestampGapDuringMovingResetsStationaryTimer() throws {
+        var sm = MotionStateMachine()
+        let dt = 0.04
+        var t = 0.0
+
+        // Seed smoothed pitchDeg = 22.0°.
+        _ = sm.process(IMUSample(timestamp: t, userAccelX: 0, userAccelY: 0, userAccelZ: 0, gyroX: 0, gyroY: 0, gyroZ: 0, yawRad: 0, pitchDeg: 22.0))
+
+        // Enter .moving over 0.32s with +25° yaw.
+        let targetYaw = 25.0 * .pi / 180.0
+        var movingUpdate: MotionUpdate?
+        for step in 1...8 {
+            t += dt
+            let yaw = (Double(step) / 8.0) * targetYaw
+            movingUpdate = sm.process(IMUSample(timestamp: t, userAccelX: 0.25, userAccelY: 0, userAccelZ: 0, gyroX: 0, gyroY: 0, gyroZ: 0, yawRad: yaw, pitchDeg: 22.0))
+        }
+        try expectEqual(movingUpdate?.state, .moving)
+
+        // Start settling for 0.48s (12 samples < 1.20s).
+        for _ in 1...12 {
+            t += dt
+            let u = sm.process(IMUSample(timestamp: t, userAccelX: 0, userAccelY: 0, userAccelZ: 0, gyroX: 0, gyroY: 0, gyroZ: 0, yawRad: targetYaw, pitchDeg: 22.0))
+            try expectEqual(u.state, .moving)
+            try expect(!u.shouldTrigger)
+        }
+
+        // Simulate a 2.5s app suspension / timestamp gap (> 1.5s) while stationary.
+        t += 2.5
+        let afterGap = sm.process(IMUSample(timestamp: t, userAccelX: 0, userAccelY: 0, userAccelZ: 0, gyroX: 0, gyroY: 0, gyroZ: 0, yawRad: targetYaw, pitchDeg: 22.0))
+        try expectEqual(afterGap.state, .moving, "must remain .moving across timestamp gap")
+        try expect(!afterGap.shouldTrigger, "must NOT falsely fire .settled across >1.5s suspension gap")
+        try expectApprox(afterGap.stationaryDuration, 0.0, tolerance: 1e-6, "stationary timer must reset to 0 after gap")
+        try expectApprox(afterGap.pitchDeg ?? -999, 22.0, tolerance: 0.5, "smoothed pitchDeg must be preserved across gap")
+
+        // 1.00s (25 samples) after resume is still < 1.20s -> must NOT settle yet.
+        for _ in 1...25 {
+            t += dt
+            let u = sm.process(IMUSample(timestamp: t, userAccelX: 0, userAccelY: 0, userAccelZ: 0, gyroX: 0, gyroY: 0, gyroZ: 0, yawRad: targetYaw, pitchDeg: 22.0))
+            try expectEqual(u.state, .moving)
+            try expect(!u.shouldTrigger)
+        }
+
+        // Completing >= 1.20s of continuous post-resume stillness triggers .settled cleanly.
+        var settledAfterGap: MotionUpdate?
+        for _ in 1...8 {
+            t += dt
+            let u = sm.process(IMUSample(timestamp: t, userAccelX: 0, userAccelY: 0, userAccelZ: 0, gyroX: 0, gyroY: 0, gyroZ: 0, yawRad: targetYaw, pitchDeg: 22.0))
+            if u.shouldTrigger {
+                settledAfterGap = u
+            }
+        }
+        guard let settled = settledAfterGap else {
+            throw AssertionFailure(description: "Expected settle trigger after genuine 1.20s post-gap stillness")
+        }
+        try expectEqual(settled.state, .settled)
+        try expectApprox(settled.yawDeltaDeg, 25.0, tolerance: 0.2)
+    }
 }
 
 #if canImport(XCTest)
@@ -269,6 +522,18 @@ final class MotionStateMachineTests: XCTestCase {
     func testPitchAndBarometerTracking() throws {
         try SharedTests.testPitchAndBarometerTracking()
     }
+
+    func testWireProtocolMeasurementIDAndEmitErrorRoundTrip() throws {
+        try SharedTests.testWireProtocolMeasurementIDAndEmitErrorRoundTrip()
+    }
+
+    func testMotionDuringCooldownTriggersFollowUpMeasurement() throws {
+        try SharedTests.testMotionDuringCooldownTriggersFollowUpMeasurement()
+    }
+
+    func testLargeTimestampGapDuringMovingResetsStationaryTimer() throws {
+        try SharedTests.testLargeTimestampGapDuringMovingResetsStationaryTimer()
+    }
 }
 #endif
 
@@ -282,6 +547,9 @@ struct StandaloneTestRunner {
             ("testGyroTriggerAndYawWrapAround", SharedTests.testGyroTriggerAndYawWrapAround),
             ("testWireProtocolRoundTripAndFragmentedStream", SharedTests.testWireProtocolRoundTripAndFragmentedStream),
             ("testPitchAndBarometerTracking", SharedTests.testPitchAndBarometerTracking),
+            ("testWireProtocolMeasurementIDAndEmitErrorRoundTrip", SharedTests.testWireProtocolMeasurementIDAndEmitErrorRoundTrip),
+            ("testMotionDuringCooldownTriggersFollowUpMeasurement", SharedTests.testMotionDuringCooldownTriggersFollowUpMeasurement),
+            ("testLargeTimestampGapDuringMovingResetsStationaryTimer", SharedTests.testLargeTimestampGapDuringMovingResetsStationaryTimer),
         ]
 
         var passed = 0

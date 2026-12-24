@@ -1,9 +1,11 @@
 import Foundation
 
 /// Shared acoustic parameters using Time-Division Multiplexed (TDM) identical-band chirps.
-/// Real-world iPad testing showed 17.8-19.3 kHz achieves >600 SNR while >19.5 kHz rolls off steeply.
+/// Note: On tested MacBook Air + iPad hardware, 17.8-19.3 kHz showed substantially stronger SNR
+/// than >19.5 kHz due to microphone high-frequency roll-off (actual SNR varies with distance,
+/// orientation, room acoustics, and hardware model).
 /// By emitting Left at t=0 and Right at t=+100ms in the exact same 17.8-19.3 kHz band on Mac's
-/// single stereo DAC, both channels achieve equally high SNR with zero frequency-response asymmetry.
+/// single stereo DAC, both channels achieve symmetric SNR with minimal frequency-response bias.
 public enum AcousticConfig {
     public static let emitSampleRate: Double = 48_000.0
     public static let chirpF0: Double = 17_800.0
@@ -17,6 +19,7 @@ public enum AcousticConfig {
     public static let transmitTukeyAlpha: Double = 0.15
 
     public static let centerThresholdMs: Double = 0.125   // ~6 samples at 48kHz (~4.3 cm path diff)
+    public static let maxPairSpreadMs: Double = 0.25      // ~12 samples at 48kHz (~8.6 cm max inter-pair spread)
     public static let maxPhysicalDeltaMs: Double = 1.45   // ~50 cm max speaker spacing + margin
     public static let minSnrThreshold: Double = 6.0
 

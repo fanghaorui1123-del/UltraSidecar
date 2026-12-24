@@ -136,7 +136,8 @@ public final class BuiltInAudioEmitter: @unchecked Sendable {
         gain: Float = 0.55,
         preferBuiltIn: Bool = true,
         boostVolume: Bool = true,
-        targetVolume: Float = 0.85
+        targetVolume: Float = 0.85,
+        allowUnmute: Bool = true
     ) throws -> AudioOutputDevice {
         Self.emitLock.lock()
         defer { Self.emitLock.unlock() }
@@ -154,7 +155,7 @@ public final class BuiltInAudioEmitter: @unchecked Sendable {
         }
 
         let volumeGuard = MacVolumeGuard(deviceID: device.id)
-        return try volumeGuard.withBoostedVolume(enabled: boostVolume, targetVolume: targetVolume) {
+        return try volumeGuard.withBoostedVolume(enabled: boostVolume, targetVolume: targetVolume, allowUnmute: allowUnmute) {
             if boostVolume {
                 usleep(25_000)
             }
@@ -185,6 +186,21 @@ public final class BuiltInAudioEmitter: @unchecked Sendable {
         )
         if bindErr != noErr && requireExactDevice {
             throw NSError(domain: "UltraSidecar", code: 14, userInfo: [NSLocalizedDescriptionKey: "Failed to bind built-in speaker (CoreAudio status=\(bindErr))"])
+        }
+        if requireExactDevice {
+            var boundID: AudioDeviceID = 0
+            var propSize = UInt32(MemoryLayout<AudioDeviceID>.size)
+            let checkErr = AudioUnitGetProperty(
+                au,
+                kAudioOutputUnitProperty_CurrentDevice,
+                kAudioUnitScope_Global,
+                0,
+                &boundID,
+                &propSize
+            )
+            if checkErr != noErr || boundID != device.id {
+                throw NSError(domain: "UltraSidecar", code: 16, userInfo: [NSLocalizedDescriptionKey: "Verified output device mismatch (expected=\(device.id), actual=\(boundID), status=\(checkErr))"])
+            }
         }
 
         guard let format = AVAudioFormat(standardFormatWithSampleRate: AcousticConfig.emitSampleRate, channels: 2) else {

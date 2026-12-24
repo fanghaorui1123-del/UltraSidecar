@@ -158,13 +158,14 @@ public struct TDOAAnalyzer: Sendable {
         let avgSnrR = validSnrR.reduce(0, +) / Double(validSnrR.count)
 
         let pairScore = Double(validDeltas.count) / Double(AcousticConfig.pairCount)
+        let maxSpreadSamples = max(1.0, (AcousticConfig.maxPairSpreadMs / 1000.0) * sampleRate)
         // Single pair provides zero inter-pair consistency evidence
-        let consistencyScore = validDeltas.count >= 2 ? max(0.0, 1.0 - (spread / 12.0)) : 0.0
+        let consistencyScore = validDeltas.count >= 2 ? max(0.0, 1.0 - (spread / maxSpreadSamples)) : 0.0
         let snrScore = min(1.0, min(avgSnrL, avgSnrR) / 25.0)
         var confidence = max(0.0, min(1.0, 0.4 * pairScore + 0.35 * consistencyScore + 0.25 * snrScore))
 
         let position: RelativePosition
-        if validDeltas.count < 2 || spread > 12.0 {
+        if validDeltas.count < 2 || spread > maxSpreadSamples {
             position = .uncertain
             confidence = min(confidence, 0.49)
         } else if deltaMs < -AcousticConfig.centerThresholdMs {
@@ -182,16 +183,9 @@ public struct TDOAAnalyzer: Sendable {
             }
         }
 
-        // Optional weak tie-breaker from iPad pure-gyro relative yaw delta during move:
-        // If acoustic signal is near the center boundary and user clearly rotated inward >18 deg,
-        // slightly boost confidence when consistent.
-        if let yaw = yawDeltaDeg, abs(yaw) >= 18.0, position != .uncertain {
-            let yawSuggestsLeft = yaw < -18.0
-            let yawSuggestsRight = yaw > 18.0
-            if (position == .left && yawSuggestsLeft) || (position == .right && yawSuggestsRight) {
-                confidence = min(1.0, confidence + 0.05)
-            }
-        }
+        // `yawDeltaDeg` is intentionally retained as an optional telemetry parameter without
+        // adjusting confidence until empirically calibrated (yaw rotation != linear translation).
+        _ = yawDeltaDeg
 
         return MeasurementResult(
             position: position,

@@ -11,6 +11,8 @@ final class MenuBarController: NSObject, NSApplicationDelegate, CompanionServerD
     private let resultMenuItem = NSMenuItem(title: "最近测位: 暂无", action: nil, keyEquivalent: "")
     private let autoArrangeItem = NSMenuItem(title: "自动调整随航屏幕位置", action: #selector(toggleAutoArrange), keyEquivalent: "")
     private let boostVolumeItem = NSMenuItem(title: "测位时临时调大音量并恢复 (85%)", action: #selector(toggleBoostVolume), keyEquivalent: "")
+    private let allowUnmuteItem = NSMenuItem(title: "允许测位时自动解除静音", action: #selector(toggleAllowUnmute), keyEquivalent: "")
+    private let restoreLayoutItem = NSMenuItem(title: "恢复上次随航布局", action: #selector(restoreLayout), keyEquivalent: "z")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -31,6 +33,9 @@ final class MenuBarController: NSObject, NSApplicationDelegate, CompanionServerD
         testEmitItem.target = self
         menu.addItem(testEmitItem)
 
+        restoreLayoutItem.target = self
+        menu.addItem(restoreLayoutItem)
+
         menu.addItem(.separator())
 
         autoArrangeItem.target = self
@@ -40,6 +45,10 @@ final class MenuBarController: NSObject, NSApplicationDelegate, CompanionServerD
         boostVolumeItem.target = self
         boostVolumeItem.state = .on
         menu.addItem(boostVolumeItem)
+
+        allowUnmuteItem.target = self
+        allowUnmuteItem.state = .on
+        menu.addItem(allowUnmuteItem)
 
         menu.addItem(.separator())
         let quitItem = NSMenuItem(title: "退出 UltraSidecar", action: #selector(quitApp), keyEquivalent: "q")
@@ -64,6 +73,10 @@ final class MenuBarController: NSObject, NSApplicationDelegate, CompanionServerD
         server.testEmit()
     }
 
+    @objc private func restoreLayout() {
+        _ = server.restorePreviousLayout()
+    }
+
     @objc private func toggleAutoArrange() {
         server.autoArrangeSidecar.toggle()
         autoArrangeItem.state = server.autoArrangeSidecar ? .on : .off
@@ -72,6 +85,11 @@ final class MenuBarController: NSObject, NSApplicationDelegate, CompanionServerD
     @objc private func toggleBoostVolume() {
         server.boostVolumeOnMeasure.toggle()
         boostVolumeItem.state = server.boostVolumeOnMeasure ? .on : .off
+    }
+
+    @objc private func toggleAllowUnmute() {
+        server.allowUnmuteOnMeasure.toggle()
+        allowUnmuteItem.state = server.allowUnmuteOnMeasure ? .on : .off
     }
 
     @objc private func quitApp() {
@@ -91,7 +109,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate, CompanionServerD
         }
     }
 
-    nonisolated func serverDidProduceMeasurement(_ result: MeasurementResult, sidecarMoved: Bool) {
+    nonisolated func serverDidProduceMeasurement(_ result: MeasurementResult, arrangeOutcome: ArrangeOutcome) {
         Task { @MainActor in
             let label: String
             switch result.position {
@@ -121,7 +139,13 @@ final class MenuBarController: NSObject, NSApplicationDelegate, CompanionServerD
             } else {
                 vTag = ""
             }
-            let movedTag = sidecarMoved ? " · 已排屏" : ""
+            let movedTag: String
+            switch arrangeOutcome {
+            case .moved: movedTag = " · 已排屏"
+            case .alreadyAligned: movedTag = " · 已在目标位置"
+            case .failed: movedTag = " · 排屏失败"
+            case .notFound, .uncertain: movedTag = ""
+            }
             resultMenuItem.title = String(
                 format: "最近测位: %@%@ (Δt=%+.2fms, SNR=%.0f/%.0f, %d/3)%@",
                 label, vTag, result.deltaMs, result.snrLeft, result.snrRight, result.validPairs, movedTag

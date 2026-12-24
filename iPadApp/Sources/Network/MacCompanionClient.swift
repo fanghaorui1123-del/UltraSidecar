@@ -93,6 +93,7 @@ public final class MacCompanionClient: ObservableObject {
         }
     }
 
+    @Published public var remoteTriggerEnabled = true
     @Published public var autoVolumeBoostEnabled = true
     @Published public var targetVolume: Float = WireProtocol.defaultTargetVolume
 
@@ -100,6 +101,7 @@ public final class MacCompanionClient: ObservableObject {
     public let recorder: UltrasonicRecorder
     public let motionTrigger: MotionTrigger
 
+    private static let connectTimeoutSeconds: TimeInterval = 8.0
     private let networkQueue = DispatchQueue(label: "com.ultrasidecar.network", qos: .userInitiated)
     private var browser: NWBrowser?
     private var connection: NWConnection?
@@ -107,6 +109,8 @@ public final class MacCompanionClient: ObservableObject {
     private var activeEndpoint: NWEndpoint?
     private var lastDiscoveredEndpoint: NWEndpoint?
     private var reconnectTask: Task<Void, Never>?
+    private var connectTimeoutTask: Task<Void, Never>?
+    private var activeMeasurementID: String?
     private var isStarted = false
 
     private var emitAckContinuation: CheckedContinuation<EmitAckMessage, Error>?
@@ -152,6 +156,8 @@ public final class MacCompanionClient: ObservableObject {
         isStarted = false
         reconnectTask?.cancel()
         reconnectTask = nil
+        connectTimeoutTask?.cancel()
+        connectTimeoutTask = nil
 
         motionTrigger.stop()
         recorder.cancelCapture()
@@ -172,12 +178,22 @@ public final class MacCompanionClient: ObservableObject {
 
     public func reconnectNow() {
         lastErrorMessage = nil
-        connection?.cancel()
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        connectTimeoutTask?.cancel()
+        connectTimeoutTask = nil
+
+        let previousConnection = connection
         connection = nil
+        previousConnection?.cancel()
         activeEndpoint = nil
         frameDecoder.reset()
+        cancelPendingWaiters(with: CompanionClientError.connectionClosed)
 
         if let endpoint = lastDiscoveredEndpoint {
+            if browser == nil, isStarted {
+                startBrowsing()
+            }
             connect(to: endpoint)
         } else {
             browser?.cancel()
@@ -235,10 +251,15 @@ public final class MacCompanionClient: ObservableObject {
             throw CompanionClientError.measurementInProgress
         }
 
+        let measurementID = UUID().uuidString
+        activeMeasurementID = measurementID
         isMeasuring = true
         lastErrorMessage = nil
         measuringStage = "准备音频"
         defer {
+            if activeMeasurementID == measurementID {
+                activeMeasurementID = nil
+            }
             isMeasuring = false
             measuringStage = nil
         }
@@ -256,6 +277,7 @@ public final class MacCompanionClient: ObservableObject {
             do {
                 measuringStage = "通知 Mac 发声"
                 let trigger = TriggerEmitMessage(
+                    measurementID: measurementID,
                     delayMs: WireProtocol.defaultEmitDelayMs,
                     boostVolume: boostEnabled,
                     targetVolume: Double(targetVol),
@@ -267,7 +289,8 @@ public final class MacCompanionClient: ObservableObject {
                 lastMacDeviceName = ack.device
                 guard ack.ok else {
                     recorder.cancelCapture()
-                    throw CompanionClientError.emitRejected(ack.device)
+                    let rejectReason = (ack.error?.isEmpty == false) ? ack.error : nil
+                    throw CompanionClientError.emitRejected(rejectReason ?? ack.device)
                 }
 
                 measuringStage = "采集超声信号"
@@ -279,7 +302,8 @@ public final class MacCompanionClient: ObservableObject {
                     sampleRate: captured.sampleRate,
                     yawDeltaDeg: yawDeltaDeg,
                     pitchDeg: pitchDeg ?? motionTrigger.pitchDeg,
-                    altitudeDeltaM: altitudeDeltaM
+                    altitudeDeltaM: altitudeDeltaM,
+                    measurementID: measurementID
                 )
                 measuringStage = "等待测位结果"
                 let result = try await sendAndWaitForMeasureResult(analyzeFrame, timeoutSeconds: 6.0)
@@ -317,7 +341,11 @@ public final class MacCompanionClient: ObservableObject {
 
     private func startBrowsing() {
         guard isStarted else { return }
-        connectionState = .searching
+        browser?.cancel()
+        browser = nil
+        if connection == nil {
+            connectionState = .searching
+        }
 
         let parameters = NWParameters.tcp
         parameters.includePeerToPeer = true
@@ -330,10 +358,14 @@ public final class MacCompanionClient: ObservableObject {
 
         browser.stateUpdateHandler = { [weak self] newState in
             Task { @MainActor [weak self] in
-                guard let self, self.isStarted else { return }
+                guard let self, self.isStarted, self.browser === browser else { return }
                 switch newState {
                 case .failed(let error):
-                    self.connectionState = .disconnected("发现服务失败：\(error.localizedDescription)")
+                    browser.cancel()
+                    self.browser = nil
+                    if self.connection == nil {
+                        self.connectionState = .disconnected("发现服务失败：\(error.localizedDescription)")
+                    }
                     self.scheduleReconnect()
                 case .waiting(let error):
                     self.lastErrorMessage = "等待本地网络权限：\(error.localizedDescription)"
@@ -346,14 +378,17 @@ public final class MacCompanionClient: ObservableObject {
         browser.browseResultsChangedHandler = { [weak self] results, _ in
             let firstEndpoint = results.first?.endpoint
             Task { @MainActor [weak self] in
-                guard let self, self.isStarted else { return }
+                guard let self, self.isStarted, self.browser === browser else { return }
                 if let endpoint = firstEndpoint {
                     self.lastDiscoveredEndpoint = endpoint
                     if self.connection == nil {
                         self.connect(to: endpoint)
                     }
-                } else if self.connection == nil {
-                    self.connectionState = .searching
+                } else {
+                    self.lastDiscoveredEndpoint = nil
+                    if self.connection == nil {
+                        self.connectionState = .searching
+                    }
                 }
             }
         }
@@ -364,6 +399,12 @@ public final class MacCompanionClient: ObservableObject {
     private func connect(to endpoint: NWEndpoint) {
         reconnectTask?.cancel()
         reconnectTask = nil
+        connectTimeoutTask?.cancel()
+        connectTimeoutTask = nil
+
+        let previousConnection = connection
+        connection = nil
+        previousConnection?.cancel()
 
         let displayName = Self.endpointLabel(endpoint)
         connectionState = .connecting(displayName)
@@ -375,11 +416,36 @@ public final class MacCompanionClient: ObservableObject {
         let connection = NWConnection(to: endpoint, using: parameters)
         self.connection = connection
 
+        connectTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(Int(Self.connectTimeoutSeconds * 1000)))
+            guard !Task.isCancelled, let self, self.connection === connection, !self.connectionState.isConnected else {
+                return
+            }
+            self.connectTimeoutTask = nil
+            self.lastDiscoveredEndpoint = nil
+            self.connection = nil
+            self.activeEndpoint = nil
+            self.frameDecoder.reset()
+            connection.cancel()
+            self.cancelPendingWaiters(with: CompanionClientError.timeout("连接 Mac"))
+
+            guard self.isStarted else {
+                self.connectionState = .idle
+                return
+            }
+            self.browser?.cancel()
+            self.browser = nil
+            self.connectionState = .disconnected("连接 \(displayName) 超时")
+            self.scheduleReconnect()
+        }
+
         connection.stateUpdateHandler = { [weak self] newState in
             Task { @MainActor [weak self] in
                 guard let self, self.connection === connection else { return }
                 switch newState {
                 case .ready:
+                    self.connectTimeoutTask?.cancel()
+                    self.connectTimeoutTask = nil
                     self.connectionState = .connected(displayName)
                     self.lastErrorMessage = nil
                     self.receiveLoop(on: connection)
@@ -399,6 +465,8 @@ public final class MacCompanionClient: ObservableObject {
     }
 
     private func handleDisconnect(reason: String) {
+        connectTimeoutTask?.cancel()
+        connectTimeoutTask = nil
         connection = nil
         activeEndpoint = nil
         frameDecoder.reset()
@@ -467,6 +535,9 @@ public final class MacCompanionClient: ObservableObject {
             let message = try WireCodec.decodeMacMessage(from: frame)
             switch message {
             case .emitAck(let ack):
+                if let id = ack.measurementID, id != activeMeasurementID {
+                    return
+                }
                 emitAckTimeoutTask?.cancel()
                 emitAckTimeoutTask = nil
                 if let continuation = emitAckContinuation {
@@ -475,6 +546,9 @@ public final class MacCompanionClient: ObservableObject {
                 }
 
             case .measureResult(let result):
+                if let id = result.measurementID, id != activeMeasurementID {
+                    return
+                }
                 latestResult = result
                 measureResultTimeoutTask?.cancel()
                 measureResultTimeoutTask = nil
@@ -484,8 +558,10 @@ public final class MacCompanionClient: ObservableObject {
                 }
 
             case .remoteTrigger:
+                guard remoteTriggerEnabled else { return }
                 Task { @MainActor [weak self] in
-                    await self?.triggerMeasurementIfReady(yawDeltaDeg: 0.0, reason: .remoteTrigger)
+                    guard let self, self.remoteTriggerEnabled else { return }
+                    await self.triggerMeasurementIfReady(yawDeltaDeg: 0.0, reason: .remoteTrigger)
                 }
             }
         } catch {
@@ -563,6 +639,7 @@ public final class MacCompanionClient: ObservableObject {
     }
 
     private func cancelPendingWaiters(with error: Error) {
+        activeMeasurementID = nil
         emitAckTimeoutTask?.cancel()
         emitAckTimeoutTask = nil
         if let ack = emitAckContinuation {
