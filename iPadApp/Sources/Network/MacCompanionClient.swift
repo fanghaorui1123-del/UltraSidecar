@@ -150,6 +150,8 @@ public final class MacCompanionClient: ObservableObject {
 
         motionTrigger.stop()
         recorder.cancelCapture()
+        recorder.backgroundKeepAliveEnabled = false
+        recorder.applyKeepAlivePreference()
 
         browser?.cancel()
         browser = nil
@@ -246,9 +248,8 @@ public final class MacCompanionClient: ObservableObject {
                     gain: Double(WireProtocol.defaultEmitGain),
                     payloadBytes: 0
                 )
-                try await sendFrame(WireCodec.encode(trigger))
-
-                let ack = try await waitForEmitAck(timeoutSeconds: 3.0)
+                let triggerData = try WireCodec.encode(trigger)
+                let ack = try await sendAndWaitForEmitAck(triggerData, timeoutSeconds: 3.0)
                 lastMacDeviceName = ack.device
                 guard ack.ok else {
                     recorder.cancelCapture()
@@ -264,10 +265,8 @@ public final class MacCompanionClient: ObservableObject {
                     sampleRate: captured.sampleRate,
                     yawDeltaDeg: yawDeltaDeg
                 )
-                try await sendFrame(analyzeFrame)
-
                 measuringStage = "等待测位结果"
-                let result = try await waitForMeasureResult(timeoutSeconds: 6.0)
+                let result = try await sendAndWaitForMeasureResult(analyzeFrame, timeoutSeconds: 6.0)
                 return MeasurementRecord(
                     timestamp: Date(),
                     reason: reason,
@@ -493,8 +492,12 @@ public final class MacCompanionClient: ObservableObject {
         }
     }
 
-    private func waitForEmitAck(timeoutSeconds: TimeInterval) async throws -> EmitAckMessage {
-        try await withCheckedThrowingContinuation { continuation in
+    /// Registers the `emit_ack` continuation BEFORE sending so fast responses can never race.
+    private func sendAndWaitForEmitAck(_ data: Data, timeoutSeconds: TimeInterval) async throws -> EmitAckMessage {
+        guard let activeConnection = connection else {
+            throw CompanionClientError.notConnected
+        }
+        return try await withCheckedThrowingContinuation { continuation in
             emitAckContinuation = continuation
             emitAckTimeoutTask?.cancel()
             emitAckTimeoutTask = Task { @MainActor [weak self] in
@@ -503,11 +506,25 @@ public final class MacCompanionClient: ObservableObject {
                 self.emitAckContinuation = nil
                 pending.resume(throwing: CompanionClientError.timeout("emit_ack"))
             }
+            activeConnection.send(content: data, completion: .contentProcessed { [weak self] error in
+                guard let error else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, let pending = self.emitAckContinuation else { return }
+                    self.emitAckContinuation = nil
+                    self.emitAckTimeoutTask?.cancel()
+                    self.emitAckTimeoutTask = nil
+                    pending.resume(throwing: error)
+                }
+            })
         }
     }
 
-    private func waitForMeasureResult(timeoutSeconds: TimeInterval) async throws -> MeasureResultMessage {
-        try await withCheckedThrowingContinuation { continuation in
+    /// Registers the `measure_result` continuation BEFORE sending so fast responses can never race.
+    private func sendAndWaitForMeasureResult(_ data: Data, timeoutSeconds: TimeInterval) async throws -> MeasureResultMessage {
+        guard let activeConnection = connection else {
+            throw CompanionClientError.notConnected
+        }
+        return try await withCheckedThrowingContinuation { continuation in
             measureResultContinuation = continuation
             measureResultTimeoutTask?.cancel()
             measureResultTimeoutTask = Task { @MainActor [weak self] in
@@ -516,6 +533,16 @@ public final class MacCompanionClient: ObservableObject {
                 self.measureResultContinuation = nil
                 pending.resume(throwing: CompanionClientError.timeout("measure_result"))
             }
+            activeConnection.send(content: data, completion: .contentProcessed { [weak self] error in
+                guard let error else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, let pending = self.measureResultContinuation else { return }
+                    self.measureResultContinuation = nil
+                    self.measureResultTimeoutTask?.cancel()
+                    self.measureResultTimeoutTask = nil
+                    pending.resume(throwing: error)
+                }
+            })
         }
     }
 

@@ -52,7 +52,8 @@ private final class PCMBufferAccumulator: @unchecked Sendable {
     private let lock = NSLock()
     private var samples: [Float] = []
     private let targetCount: Int
-    private var completionFired = false
+    private var captureCompleted = false
+    private var completionDelivered = false
     private var onComplete: (@Sendable ([Float]) -> Void)?
 
     init(targetCount: Int) {
@@ -63,10 +64,13 @@ private final class PCMBufferAccumulator: @unchecked Sendable {
     func setCompletion(_ handler: @escaping @Sendable ([Float]) -> Void) {
         var immediateResult: [Float]?
         lock.lock()
-        onComplete = handler
-        if !completionFired && samples.count >= targetCount {
-            completionFired = true
+        if !completionDelivered && (captureCompleted || samples.count >= targetCount) {
+            captureCompleted = true
+            completionDelivered = true
+            onComplete = nil
             immediateResult = Array(samples.prefix(targetCount))
+        } else if !completionDelivered {
+            onComplete = handler
         }
         lock.unlock()
         if let immediateResult {
@@ -79,15 +83,19 @@ private final class PCMBufferAccumulator: @unchecked Sendable {
         var result: [Float]?
 
         lock.lock()
-        if !completionFired {
+        if !captureCompleted {
             let remaining = targetCount - samples.count
             if remaining > 0 {
                 samples.append(contentsOf: newSamples.prefix(remaining))
             }
             if samples.count >= targetCount {
-                completionFired = true
-                callback = onComplete
-                result = Array(samples.prefix(targetCount))
+                captureCompleted = true
+                if !completionDelivered, let handler = onComplete {
+                    completionDelivered = true
+                    onComplete = nil
+                    callback = handler
+                    result = Array(samples.prefix(targetCount))
+                }
             }
         }
         lock.unlock()
@@ -99,7 +107,8 @@ private final class PCMBufferAccumulator: @unchecked Sendable {
 
     func snapshotAndFinish() -> [Float] {
         lock.lock()
-        completionFired = true
+        captureCompleted = true
+        completionDelivered = true
         onComplete = nil
         let copy = samples
         lock.unlock()

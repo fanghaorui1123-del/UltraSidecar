@@ -9,14 +9,15 @@ public struct TDOAAnalyzer: Sendable {
     public init() {}
 
     public func analyze(signal: [Float], sampleRate: Double, yawDeltaDeg: Double? = nil) -> MeasurementResult {
-        guard !signal.isEmpty, sampleRate >= 40_000 else {
+        guard !signal.isEmpty, sampleRate >= 40_000, sampleRate <= 96_000 else {
             return emptyResult(sampleRate: sampleRate)
         }
+        let cleanSignal = signal.map { $0.isFinite ? $0 : 0.0 }
 
         let ref = AcousticSignalGenerator.applyHammingWindow(
             AcousticSignalGenerator.generateChirp(sampleRate: sampleRate)
         )
-        let env = matchedFilterEnvelope(signal: signal, reference: ref)
+        let env = matchedFilterEnvelope(signal: cleanSignal, reference: ref)
         let noiseFloor = estimateNoiseFloor(env)
 
         let lrOffset = Int((AcousticConfig.lrOffsetSeconds * sampleRate).rounded())
@@ -133,7 +134,12 @@ public struct TDOAAnalyzer: Sendable {
         }
 
         let sorted = validDeltas.sorted()
-        let medianDelta = sorted[sorted.count / 2]
+        let medianDelta: Double
+        if sorted.count % 2 == 0 {
+            medianDelta = 0.5 * (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2])
+        } else {
+            medianDelta = sorted[sorted.count / 2]
+        }
         let spread = sorted.last! - sorted.first!
         let deltaMs = (medianDelta / sampleRate) * 1000.0
         let pathDiffCm = (deltaMs / 1000.0) * 34_300.0
@@ -141,15 +147,15 @@ public struct TDOAAnalyzer: Sendable {
         let avgSnrR = validSnrR.reduce(0, +) / Double(validSnrR.count)
 
         let pairScore = Double(validDeltas.count) / Double(AcousticConfig.pairCount)
-        let consistencyScore = max(0.0, 1.0 - (spread / 12.0))
+        // Single pair provides zero inter-pair consistency evidence
+        let consistencyScore = validDeltas.count >= 2 ? max(0.0, 1.0 - (spread / 12.0)) : 0.0
         let snrScore = min(1.0, min(avgSnrL, avgSnrR) / 25.0)
         var confidence = max(0.0, min(1.0, 0.4 * pairScore + 0.35 * consistencyScore + 0.25 * snrScore))
 
-        var position: RelativePosition
-        if validDeltas.count < 2 && min(avgSnrL, avgSnrR) < 10.0 {
+        let position: RelativePosition
+        if validDeltas.count < 2 || spread > 12.0 {
             position = .uncertain
-        } else if spread > 12.0 && validDeltas.count == 2 {
-            position = .uncertain
+            confidence = min(confidence, 0.49)
         } else if deltaMs < -AcousticConfig.centerThresholdMs {
             position = .left
         } else if deltaMs > AcousticConfig.centerThresholdMs {

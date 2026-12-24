@@ -156,7 +156,7 @@ public final class CompanionServer: @unchecked Sendable {
                 if isComplete { conn.cancel() }
                 return
             }
-            let headerLen = data.withUnsafeBytes { Int(UInt32(bigEndian: $0.load(as: UInt32.self))) }
+            let headerLen = data.withUnsafeBytes { Int(UInt32(bigEndian: $0.loadUnaligned(as: UInt32.self))) }
             guard headerLen > 0, headerLen <= 65_536 else {
                 conn.cancel()
                 return
@@ -166,17 +166,17 @@ public final class CompanionServer: @unchecked Sendable {
                     conn.cancel()
                     return
                 }
-                guard let header = try? WireProtocol.decodeHeader(from: hdrData) else {
+                guard let header = try? WireProtocol.decodeHeader(from: hdrData), header.payloadBytes >= 0 else {
                     conn.cancel()
                     return
                 }
                 if header.payloadBytes > 0 {
-                    guard header.payloadBytes <= 20 * 1024 * 1024 else {
+                    guard header.payloadBytes <= 8 * 1024 * 1024 else {
                         conn.cancel()
                         return
                     }
                     conn.receive(minimumIncompleteLength: header.payloadBytes, maximumLength: header.payloadBytes) { [weak self] payload, _, _, pErr in
-                        guard let self, pErr == nil, let payload else {
+                        guard let self, pErr == nil, let payload, payload.count == header.payloadBytes else {
                             conn.cancel()
                             return
                         }
@@ -195,9 +195,10 @@ public final class CompanionServer: @unchecked Sendable {
         switch header.type {
         case "trigger_emit":
             let delayMs = max(0, min(header.delayMs ?? 120, 1000))
-            let boost = header.boostVolume ?? boostVolumeOnMeasure
-            let targetVol = header.targetVolume ?? targetBoostVolume
-            let gain = header.gain ?? 0.55
+            // Mac local policy always takes precedence over remote client request
+            let boost = self.boostVolumeOnMeasure && (header.boostVolume ?? true)
+            let targetVol = min(header.targetVolume ?? self.targetBoostVolume, self.targetBoostVolume)
+            let gain = max(0.05, min(header.gain ?? 0.55, 1.0))
 
             DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + .milliseconds(delayMs)) { [weak self] in
                 guard let self else { return }
@@ -223,6 +224,9 @@ public final class CompanionServer: @unchecked Sendable {
 
         case "analyze_pcm":
             let sr = header.sampleRate ?? 48_000.0
+            guard sr >= 40_000, sr <= 96_000, payload.count >= 4, payload.count % MemoryLayout<Float>.size == 0 else {
+                return
+            }
             let yaw = header.yawDeltaDeg
             let sampleCount = payload.count / MemoryLayout<Float>.size
             var samples = [Float](repeating: 0, count: sampleCount)
@@ -230,7 +234,7 @@ public final class CompanionServer: @unchecked Sendable {
 
             let result = analyzer.analyze(signal: samples, sampleRate: sr, yawDeltaDeg: yaw)
             var moved = false
-            if autoArrangeSidecar && result.position != .uncertain && result.confidence >= 0.55 {
+            if autoArrangeSidecar && result.position != .uncertain && result.validPairs >= 2 && result.confidence >= 0.55 {
                 moved = arranger.arrangeSidecar(to: result.position)
             }
 

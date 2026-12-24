@@ -274,7 +274,8 @@ class UltrasonicHandler(http.server.BaseHTTPRequestHandler):
                 ]
                 if not prefer_builtin:
                     args.append("--default-device")
-                res = run_cli(self.server.cli_path, args)
+                with self.server.emit_lock:
+                    res = run_cli(self.server.cli_path, args)
                 self.send_json(res)
             except Exception as e:
                 self.send_json({"ok": False, "error": str(e)}, status=500)
@@ -319,6 +320,7 @@ class ReusableThreadingHTTPServer(http.server.ThreadingHTTPServer):
     lan_ip: str = "127.0.0.1"
     cli_path: Path = CLI_RELEASE
     hub: EventHub = EventHub()
+    emit_lock: threading.Lock = threading.Lock()
 
 
 def main() -> None:

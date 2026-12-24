@@ -70,18 +70,13 @@ public final class SidecarArranger: @unchecked Sendable {
     }
 
     /// Finds the Sidecar (iPad) display if currently connected.
+    /// Deliberately does NOT fall back to arbitrary 2-display setups so regular HDMI/USB-C monitors
+    /// are never accidentally rearranged.
     public func findSidecarDisplay() -> DisplaySnapshot? {
         let displays = listDisplays()
-        // Prefer display explicitly named Sidecar / iPad
-        if let explicit = displays.first(where: { !$0.isBuiltIn && ($0.name.localizedCaseInsensitiveContains("Sidecar") || $0.name.localizedCaseInsensitiveContains("iPad")) }) {
-            return explicit
-        }
-        // Fallback: if there are exactly 2 displays (built-in + 1 external), use the non-built-in display
-        if displays.count == 2, let builtIn = displays.first(where: { $0.isBuiltIn }),
-           let other = displays.first(where: { $0.id != builtIn.id }) {
-            return other
-        }
-        return nil
+        return displays.first(where: {
+            !$0.isBuiltIn && ($0.name.localizedCaseInsensitiveContains("Sidecar") || $0.name.localizedCaseInsensitiveContains("iPad"))
+        })
     }
 
     /// Moves the Sidecar display to `position` relative to the built-in Mac display.
@@ -112,6 +107,6 @@ public final class SidecarArranger: @unchecked Sendable {
             CGCancelDisplayConfiguration(cfg)
             return false
         }
-        return CGCompleteDisplayConfiguration(cfg, .permanently) == .success
+        return CGCompleteDisplayConfiguration(cfg, .forSession) == .success
     }
 }

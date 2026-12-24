@@ -122,7 +122,7 @@ case "analyze":
 
         let res = analyzer.analyze(signal: samples, sampleRate: sr, yawDeltaDeg: yawDeltaDeg)
         var sidecarMoved = false
-        if autoArrange && res.position != .uncertain && res.confidence >= 0.55 {
+        if autoArrange && res.position != .uncertain && res.validPairs >= 2 && res.confidence >= 0.55 {
             sidecarMoved = arranger.arrangeSidecar(to: res.position)
         }
         let sidecarName = arranger.findSidecarDisplay()?.name

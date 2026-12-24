@@ -82,6 +82,10 @@ public enum AcousticSignalGenerator {
 }
 
 public final class BuiltInAudioEmitter: @unchecked Sendable {
+    /// Serializes all emissions process-wide so concurrent calls never overlap MacVolumeGuard
+    /// and leave the system volume stuck at the boosted level.
+    private static let emitLock = NSLock()
+
     public init() {}
 
     public func findBuiltInSpeaker() -> AudioOutputDevice? {
@@ -134,8 +138,14 @@ public final class BuiltInAudioEmitter: @unchecked Sendable {
         boostVolume: Bool = true,
         targetVolume: Float = 0.85
     ) throws -> AudioOutputDevice {
+        Self.emitLock.lock()
+        defer { Self.emitLock.unlock() }
+
         let device: AudioOutputDevice
-        if preferBuiltIn, let builtIn = findBuiltInSpeaker() {
+        if preferBuiltIn {
+            guard let builtIn = findBuiltInSpeaker() else {
+                throw NSError(domain: "UltraSidecar", code: 10, userInfo: [NSLocalizedDescriptionKey: "Built-in stereo speaker not found (refusing to fall back to default output)"])
+            }
             device = builtIn
         } else if let def = findDefaultOutput() {
             device = def
@@ -145,16 +155,15 @@ public final class BuiltInAudioEmitter: @unchecked Sendable {
 
         let volumeGuard = MacVolumeGuard(deviceID: device.id)
         return try volumeGuard.withBoostedVolume(enabled: boostVolume, targetVolume: targetVolume) {
-            // Brief settle time after CoreAudio volume/unmute adjustment
             if boostVolume {
                 usleep(25_000)
             }
-            try playBurst(on: device, gain: gain)
+            try playBurst(on: device, gain: gain, requireExactDevice: preferBuiltIn)
             return device
         }
     }
 
-    private func playBurst(on device: AudioOutputDevice, gain: Float) throws {
+    private func playBurst(on device: AudioOutputDevice, gain: Float, requireExactDevice: Bool) throws {
         let (left, right) = AcousticSignalGenerator.generateTDMStereoBurst(gain: max(0.05, min(1.0, gain)))
 
         let engine = AVAudioEngine()
@@ -162,16 +171,20 @@ public final class BuiltInAudioEmitter: @unchecked Sendable {
         engine.attach(player)
 
         let outputNode = engine.outputNode
-        if let au = outputNode.audioUnit {
-            var devID = device.id
-            _ = AudioUnitSetProperty(
-                au,
-                kAudioOutputUnitProperty_CurrentDevice,
-                kAudioUnitScope_Global,
-                0,
-                &devID,
-                UInt32(MemoryLayout<AudioDeviceID>.size)
-            )
+        guard let au = outputNode.audioUnit else {
+            throw NSError(domain: "UltraSidecar", code: 13, userInfo: [NSLocalizedDescriptionKey: "Output audio unit unavailable"])
+        }
+        var devID = device.id
+        let bindErr = AudioUnitSetProperty(
+            au,
+            kAudioOutputUnitProperty_CurrentDevice,
+            kAudioUnitScope_Global,
+            0,
+            &devID,
+            UInt32(MemoryLayout<AudioDeviceID>.size)
+        )
+        if bindErr != noErr && requireExactDevice {
+            throw NSError(domain: "UltraSidecar", code: 14, userInfo: [NSLocalizedDescriptionKey: "Failed to bind built-in speaker (CoreAudio status=\(bindErr))"])
         }
 
         guard let format = AVAudioFormat(standardFormatWithSampleRate: AcousticConfig.emitSampleRate, channels: 2) else {
@@ -189,15 +202,20 @@ public final class BuiltInAudioEmitter: @unchecked Sendable {
         }
 
         try engine.start()
+        defer {
+            player.stop()
+            engine.stop()
+        }
         let sem = DispatchSemaphore(value: 0)
-        player.scheduleBuffer(buffer, at: nil, options: []) {
+        player.scheduleBuffer(buffer, at: nil, options: [], completionCallbackType: .dataPlayedBack) { _ in
             sem.signal()
         }
         player.play()
-        _ = sem.wait(timeout: .now() + 3.0)
+        let waitResult = sem.wait(timeout: .now() + 3.0)
+        if waitResult == .timedOut {
+            throw NSError(domain: "UltraSidecar", code: 15, userInfo: [NSLocalizedDescriptionKey: "Timed out waiting for ultrasonic burst playback"])
+        }
         usleep(40_000) // Allow speaker hardware buffer to drain before restoring volume
-        player.stop()
-        engine.stop()
     }
 
     // MARK: - CoreAudio Introspection
