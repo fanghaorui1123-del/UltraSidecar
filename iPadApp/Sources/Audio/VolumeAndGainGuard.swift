@@ -33,7 +33,7 @@ public final class VolumeAndGainGuard: ObservableObject {
     public func withBoostedAudio<T>(
         enabled: Bool,
         targetVolume: Float = WireProtocol.defaultTargetVolume,
-        operation: () async throws -> T
+        operation: @MainActor () async throws -> T
     ) async throws -> T {
         guard enabled else {
             return try await operation()
