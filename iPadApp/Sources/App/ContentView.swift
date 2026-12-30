@@ -300,7 +300,10 @@ private struct StatusHeaderCard: View {
         guard client.backgroundKeepAliveEnabled else {
             return "仅前台模式"
         }
-        return recorder.isKeepAliveActive ? "后台保活运行中" : "后台保活开"
+        if recorder.isFullDuplexHot {
+            return "全双工后台热备中"
+        }
+        return recorder.isKeepAliveActive ? "备用音频保活中" : "后台热备待恢复"
     }
 
     var body: some View {

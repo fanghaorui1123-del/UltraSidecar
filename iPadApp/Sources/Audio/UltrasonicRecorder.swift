@@ -128,19 +128,59 @@ private final class PCMBufferAccumulator: @unchecked Sendable {
     }
 }
 
+/// Lock-protected slot shared with the persistent CoreAudio input tap so background captures
+/// can start/stop instantaneously without tearing down `AVAudioEngine` or calling `setActive(true)`
+/// while Sidecar / Continuity holds audio focus (which otherwise throws OSStatus 560557684 '!int').
+private final class ActiveCaptureBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var accumulator: PCMBufferAccumulator?
+    private var latestSampleRate: Double = 0
+
+    func set(_ newAccumulator: PCMBufferAccumulator?) {
+        lock.lock()
+        accumulator = newAccumulator
+        lock.unlock()
+    }
+
+    func recordSampleRate(_ rate: Double) {
+        guard rate > 0 else { return }
+        lock.lock()
+        latestSampleRate = rate
+        lock.unlock()
+    }
+
+    var currentAccumulator: PCMBufferAccumulator? {
+        lock.lock()
+        let acc = accumulator
+        lock.unlock()
+        return acc
+    }
+
+    var observedHardwareRate: Double {
+        lock.lock()
+        let rate = latestSampleRate
+        lock.unlock()
+        return rate
+    }
+}
+
 /// Ultrasonic PCM recorder backed by `AVAudioEngine` in `.measurement` mode.
 ///
-/// `.measurement` disables AGC, high-pass filtering, and noise suppression so 17.8–19.3 kHz
-/// ultrasonic chirps pass through cleanly at native 48 kHz.
+/// When `backgroundKeepAliveEnabled` is true (default), the recorder keeps a **single persistent
+/// full-duplex `AVAudioEngine` + silent input tap** warm across measurements. When idle, the tap
+/// performs a single lock check and zero allocations. Keeping the full-duplex stream alive prevents
+/// iPadOS from revoking background microphone access under Sidecar / Continuity and avoids calling
+/// `AVAudioSession.setActive(true)` from the background (`OSStatus 560557684` / `!int`).
 @MainActor
 public final class UltrasonicRecorder: ObservableObject {
     @Published public private(set) var isRecording = false
     @Published public private(set) var isKeepAliveActive = false
+    @Published public private(set) var isFullDuplexHot = false
     @Published public private(set) var actualSampleRate: Double = WireProtocol.defaultSampleRate
     @Published public private(set) var hasMicrophonePermission = false
     @Published public private(set) var statusMessage: String?
 
-    /// Keeps `AVAudioSession` active via a silent looped buffer while Sidecar is foregrounded.
+    /// Keeps the full-duplex `AVAudioSession` & input tap warm while Sidecar/Continuity is active.
     public var backgroundKeepAliveEnabled = true {
         didSet {
             guard oldValue != backgroundKeepAliveEnabled else { return }
@@ -149,12 +189,21 @@ public final class UltrasonicRecorder: ObservableObject {
     }
 
     #if os(iOS)
+    private static let cannotInterruptOthersCode = 560557684 // '!int' AVAudioSessionErrorCodeCannotInterruptOthers
+
     private var audioEngine = AVAudioEngine()
     private var keepAliveAudioPlayer: AVAudioPlayer?
     private var keepAliveWatchdogTask: Task<Void, Never>?
+    private let captureBox = ActiveCaptureBox()
+    private var persistentTapInstalled = false
+    private var isSessionConfigured = false
+    private var isInterrupted = false
+
     nonisolated(unsafe) private var interruptionObserver: NSObjectProtocol?
     nonisolated(unsafe) private var routeChangeObserver: NSObjectProtocol?
     nonisolated(unsafe) private var backgroundObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var foregroundObserver: NSObjectProtocol?
+
     private var activeAccumulator: PCMBufferAccumulator?
     private var captureContinuation: CheckedContinuation<[Float], Error>?
     private var activeSampleRate: Double = WireProtocol.defaultSampleRate
@@ -168,21 +217,16 @@ public final class UltrasonicRecorder: ObservableObject {
         actualSampleRate = AVAudioSession.sharedInstance().sampleRate > 0
             ? AVAudioSession.sharedInstance().sampleRate
             : WireProtocol.defaultSampleRate
-        observeInterruptions()
+        observeLifecycleNotifications()
         #endif
     }
 
     deinit {
         #if os(iOS)
-        if let interruptionObserver {
-            NotificationCenter.default.removeObserver(interruptionObserver)
-        }
-        if let routeChangeObserver {
-            NotificationCenter.default.removeObserver(routeChangeObserver)
-        }
-        if let backgroundObserver {
-            NotificationCenter.default.removeObserver(backgroundObserver)
-        }
+        if let interruptionObserver { NotificationCenter.default.removeObserver(interruptionObserver) }
+        if let routeChangeObserver { NotificationCenter.default.removeObserver(routeChangeObserver) }
+        if let backgroundObserver { NotificationCenter.default.removeObserver(backgroundObserver) }
+        if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver) }
         #endif
     }
 
@@ -210,7 +254,7 @@ public final class UltrasonicRecorder: ObservableObject {
         #endif
     }
 
-    /// Starts or stops the silent audio keep-alive loop depending on `backgroundKeepAliveEnabled`.
+    /// Starts or stops the warm full-duplex background keep-alive depending on `backgroundKeepAliveEnabled`.
     public func applyKeepAlivePreference() {
         #if os(iOS)
         if backgroundKeepAliveEnabled {
@@ -226,10 +270,9 @@ public final class UltrasonicRecorder: ObservableObject {
         #endif
     }
 
-    /// Configures the audio session, starts `AVAudioEngine`, and installs the ultrasonic input tap.
-    ///
-    /// Returns only once the tap is armed and recording is live, so callers can safely trigger
-    /// the Mac speaker immediately after this method returns.
+    /// Arms a capture window on the persistent full-duplex engine (fast path: zero `setActive(true)`
+    /// calls in background under Sidecar/Continuity). Falls back to configuring and starting the
+    /// engine only if it is not already running.
     public func startCapture(durationSeconds: TimeInterval = WireProtocol.defaultCaptureDurationSeconds) async throws {
         #if os(iOS)
         guard !isRecording else {
@@ -241,41 +284,30 @@ public final class UltrasonicRecorder: ObservableObject {
             throw UltrasonicRecorderError.microphonePermissionDenied
         }
 
-        try configureMeasurementAudioSession()
+        // Fast path: full-duplex engine + persistent tap are already live!
+        // Switching on the accumulator requires NO AVAudioSession reconfiguration and
+        // completely avoids OSStatus 560557684 ('!int') while Sidecar/Continuity is foregrounded.
+        if !(persistentTapInstalled && audioEngine.isRunning && !isInterrupted) {
+            try ensureFullDuplexEngineRunning(forceReconfigure: true)
+        }
 
-        let (inputNode, tapFormat, hardwareRate) = try prepareValidInputNode()
-        actualSampleRate = hardwareRate
-        activeSampleRate = hardwareRate
+        let liveRate = captureBox.observedHardwareRate > 0
+            ? captureBox.observedHardwareRate
+            : (AVAudioSession.sharedInstance().sampleRate > 0
+                ? AVAudioSession.sharedInstance().sampleRate
+                : WireProtocol.defaultSampleRate)
+
+        actualSampleRate = liveRate
+        activeSampleRate = liveRate
         activeDurationSeconds = durationSeconds
 
-        let targetSamples = max(1, Int((hardwareRate * durationSeconds).rounded()))
+        let targetSamples = max(1, Int((liveRate * durationSeconds).rounded()))
         let accumulator = PCMBufferAccumulator(targetCount: targetSamples)
         activeAccumulator = accumulator
-
-        inputNode.removeTap(onBus: 0)
-        inputNode.installTap(
-            onBus: 0,
-            bufferSize: 1024,
-            format: tapFormat,
-            block: Self.makeAudioTap(accumulator: accumulator)
-        )
-
-        if !audioEngine.isRunning {
-            audioEngine.prepare()
-            do {
-                try audioEngine.start()
-            } catch {
-                inputNode.removeTap(onBus: 0)
-                activeAccumulator = nil
-                throw UltrasonicRecorderError.engineStartError(error.localizedDescription)
-            }
-        }
-        if backgroundKeepAliveEnabled {
-            ensureForcedKeepAlivePlayerRunning()
-        }
+        captureBox.set(accumulator)
 
         isRecording = true
-        statusMessage = String(format: "正在采集 %.2fs @ %.0f Hz", durationSeconds, hardwareRate)
+        statusMessage = String(format: "正在采集 %.2fs @ %.0f Hz", durationSeconds, liveRate)
         #else
         throw UltrasonicRecorderError.unsupportedPlatform
         #endif
@@ -321,7 +353,7 @@ public final class UltrasonicRecorder: ObservableObject {
         #endif
     }
 
-    /// Cancels an active capture immediately and cleans up the audio tap.
+    /// Cancels an active capture immediately without dropping the warm keep-alive engine.
     public func cancelCapture() {
         #if os(iOS)
         captureTimeoutTask?.cancel()
@@ -332,18 +364,11 @@ public final class UltrasonicRecorder: ObservableObject {
             continuation.resume(throwing: CancellationError())
         }
 
-        if isRecording {
-            audioEngine.inputNode.removeTap(onBus: 0)
-            if audioEngine.isRunning {
-                audioEngine.stop()
-            }
-        }
+        captureBox.set(nil)
         activeAccumulator = nil
         isRecording = false
 
-        if backgroundKeepAliveEnabled {
-            ensureForcedKeepAlivePlayerRunning()
-        } else {
+        if !backgroundKeepAliveEnabled {
             stopEngineIfIdle()
         }
         #endif
@@ -352,8 +377,14 @@ public final class UltrasonicRecorder: ObservableObject {
     #if os(iOS)
     /// Constructed in a `nonisolated` static function so Swift 6 does NOT attach a `@MainActor`
     /// queue assertion to the CoreAudio real-time tap block.
-    nonisolated private static func makeAudioTap(accumulator: PCMBufferAccumulator) -> AVAudioNodeTapBlock {
+    nonisolated private static func makeAudioTap(box: ActiveCaptureBox) -> AVAudioNodeTapBlock {
         return { buffer, _ in
+            let sampleRate = buffer.format.sampleRate
+            if sampleRate > 0 {
+                box.recordSampleRate(sampleRate)
+            }
+            // Zero allocations and zero copying when idle in background keep-alive mode.
+            guard let accumulator = box.currentAccumulator else { return }
             guard let channelData = buffer.floatChannelData else { return }
             let frameCount = Int(buffer.frameLength)
             guard frameCount > 0 else { return }
@@ -375,22 +406,112 @@ public final class UltrasonicRecorder: ObservableObject {
                     mono[idx] = sum * invCount
                 }
             }
-            accumulator.append(contentsOf: mono, sampleRate: buffer.format.sampleRate)
+            accumulator.append(contentsOf: mono, sampleRate: sampleRate)
+        }
+    }
+
+    private func completeCapture(with samples: [Float]) {
+        guard let continuation = captureContinuation else { return }
+        captureContinuation = nil
+
+        captureTimeoutTask?.cancel()
+        captureTimeoutTask = nil
+
+        // Detach only the accumulator — keep the full-duplex engine & tap hot so Sidecar/Continuity
+        // never reclaims microphone priority between measurements.
+        captureBox.set(nil)
+        activeAccumulator = nil
+        isRecording = false
+        statusMessage = String(format: "采集完成：%d 采样 @ %.0f Hz", samples.count, activeSampleRate)
+
+        if backgroundKeepAliveEnabled {
+            isFullDuplexHot = persistentTapInstalled && audioEngine.isRunning
+            isKeepAliveActive = isFullDuplexHot || (keepAliveAudioPlayer?.isPlaying == true)
+        } else {
+            stopEngineIfIdle()
+        }
+
+        continuation.resume(returning: samples)
+    }
+
+    private func isCannotInterruptOthers(_ error: Error) -> Bool {
+        let ns = error as NSError
+        return ns.code == Self.cannotInterruptOthersCode
+    }
+
+    private func configureMeasurementAudioSession(force: Bool = false) throws {
+        if !force && isSessionConfigured && audioEngine.isRunning && !isInterrupted {
+            return
+        }
+
+        let session = AVAudioSession.sharedInstance()
+        do {
+            // Avoid Bluetooth HFP because it drops sample rate to 8/16 kHz and eliminates 18 kHz chirps.
+            try session.setCategory(
+                .playAndRecord,
+                mode: .measurement,
+                options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP, .allowAirPlay]
+            )
+            if let builtInMic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+                try? session.setPreferredInput(builtInMic)
+            }
+            try session.setPreferredSampleRate(WireProtocol.defaultSampleRate)
+            try session.setPreferredIOBufferDuration(0.010)
+            try session.setActive(true, options: [])
+
+            isSessionConfigured = true
+            isInterrupted = false
+            if session.sampleRate > 0 {
+                actualSampleRate = session.sampleRate
+            }
+        } catch {
+            // Under Continuity/Sidecar, iPadOS may reject re-activating `.playAndRecord` from background
+            // with OSStatus 560557684 ('!int'). If the engine is already live, keep using it!
+            if isCannotInterruptOthers(error) && audioEngine.isRunning {
+                isSessionConfigured = true
+                return
+            }
+            // One gentle retry using `.default` mode when background reactivation rejects `.measurement`.
+            if isCannotInterruptOthers(error) {
+                do {
+                    try session.setCategory(
+                        .playAndRecord,
+                        mode: .default,
+                        options: [.mixWithOthers, .defaultToSpeaker]
+                    )
+                    try session.setActive(true, options: [])
+                    isSessionConfigured = true
+                    isInterrupted = false
+                    if session.sampleRate > 0 {
+                        actualSampleRate = session.sampleRate
+                    }
+                    return
+                } catch {
+                    throw UltrasonicRecorderError.audioSessionError(
+                        "连续互通正在占用音频 (OSStatus 560557684)。请切回 UltraSidecar 前台一次以重新预热后台热备。"
+                    )
+                }
+            }
+            throw UltrasonicRecorderError.audioSessionError(error.localizedDescription)
         }
     }
 
     private func rebuildAudioEngine() {
+        if persistentTapInstalled {
+            audioEngine.inputNode.removeTap(onBus: 0)
+            persistentTapInstalled = false
+        }
         if audioEngine.isRunning {
             audioEngine.stop()
         }
         audioEngine.reset()
         audioEngine = AVAudioEngine()
+        isFullDuplexHot = false
     }
 
-    /// Ensures the RemoteIO input bus is enabled with a valid sample rate and channel count.
-    /// If `audioEngine` was previously started in output-only mode (or before mic permission was
-    /// granted), CoreAudio can report 0 Hz / 0 ch until the engine is reset and rebuilt.
-    private func prepareValidInputNode() throws -> (AVAudioInputNode, AVAudioFormat?, Double) {
+    private func ensureFullDuplexEngineRunning(forceReconfigure: Bool = false) throws {
+        try configureMeasurementAudioSession(force: forceReconfigure)
+
         func inspect(_ node: AVAudioInputNode) -> (AVAudioFormat?, Double) {
             let outFmt = node.outputFormat(forBus: 0)
             if outFmt.sampleRate > 0, outFmt.channelCount > 0 {
@@ -403,80 +524,56 @@ public final class UltrasonicRecorder: ObservableObject {
             return (nil, 0)
         }
 
-        var node = audioEngine.inputNode
-        var (fmt, rate) = inspect(node)
-        if fmt == nil {
+        var inputNode = audioEngine.inputNode
+        var (tapFormat, rate) = inspect(inputNode)
+        if tapFormat == nil {
             rebuildAudioEngine()
-            try configureMeasurementAudioSession()
-            node = audioEngine.inputNode
-            (fmt, rate) = inspect(node)
+            try configureMeasurementAudioSession(force: true)
+            inputNode = audioEngine.inputNode
+            (tapFormat, rate) = inspect(inputNode)
         }
 
-        if let fmt, rate > 0 {
-            return (node, fmt, rate)
+        if tapFormat == nil && AVAudioSession.sharedInstance().sampleRate <= 0 {
+            throw UltrasonicRecorderError.invalidInputFormat
         }
 
-        // Last-resort fallback: let installTap(format: nil) negotiate native hardware format
-        // while using the active AVAudioSession sample rate as initial estimate.
-        let sessionRate = AVAudioSession.sharedInstance().sampleRate
-        if sessionRate > 0 {
-            return (node, nil, sessionRate)
-        }
-        throw UltrasonicRecorderError.invalidInputFormat
-    }
-
-    private func completeCapture(with samples: [Float]) {
-        guard let continuation = captureContinuation else { return }
-        captureContinuation = nil
-
-        captureTimeoutTask?.cancel()
-        captureTimeoutTask = nil
-
-        audioEngine.inputNode.removeTap(onBus: 0)
-        if audioEngine.isRunning {
-            audioEngine.stop()
-        }
-        activeAccumulator = nil
-        isRecording = false
-        statusMessage = String(format: "采集完成：%d 采样 @ %.0f Hz", samples.count, activeSampleRate)
-
-        if backgroundKeepAliveEnabled {
-            ensureForcedKeepAlivePlayerRunning()
-        } else {
-            stopEngineIfIdle()
-        }
-
-        continuation.resume(returning: samples)
-    }
-
-    private func configureMeasurementAudioSession() throws {
-        let session = AVAudioSession.sharedInstance()
-        do {
-            // Avoid Bluetooth HFP because it drops sample rate to 8/16 kHz and eliminates 18 kHz chirps.
-            try session.setCategory(
-                .playAndRecord,
-                mode: .measurement,
-                options: [.mixWithOthers, .defaultToSpeaker]
+        if !persistentTapInstalled {
+            inputNode.removeTap(onBus: 0)
+            inputNode.installTap(
+                onBus: 0,
+                bufferSize: 1024,
+                format: tapFormat,
+                block: Self.makeAudioTap(box: captureBox)
             )
-            if let builtInMic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
-                try? session.setPreferredInput(builtInMic)
-            }
-            try session.setPreferredSampleRate(WireProtocol.defaultSampleRate)
-            try session.setPreferredIOBufferDuration(0.005)
-            try session.setActive(true, options: [])
+            persistentTapInstalled = true
+        }
 
-            let rate = session.sampleRate
-            if rate > 0 {
-                actualSampleRate = rate
+        if !audioEngine.isRunning {
+            audioEngine.prepare()
+            do {
+                try audioEngine.start()
+            } catch {
+                inputNode.removeTap(onBus: 0)
+                persistentTapInstalled = false
+                isFullDuplexHot = false
+                throw UltrasonicRecorderError.engineStartError(error.localizedDescription)
             }
-        } catch {
-            throw UltrasonicRecorderError.audioSessionError(error.localizedDescription)
+        }
+
+        let resolvedRate = rate > 0 ? rate : AVAudioSession.sharedInstance().sampleRate
+        if resolvedRate > 0 {
+            actualSampleRate = resolvedRate
+            captureBox.recordSampleRate(resolvedRate)
+        }
+        isFullDuplexHot = persistentTapInstalled && audioEngine.isRunning
+        if isFullDuplexHot {
+            // Persistent full-duplex tap satisfies UIBackgroundModes: audio — stop any secondary player.
+            stopFallbackPlayerOnly()
+            isKeepAliveActive = true
         }
     }
 
-    /// Generates an in-memory 1-second 48 kHz 16-bit mono WAV containing ultra-faint ±1 LSB dither
-    /// (~ -90 dBFS, played at volume 0.02 => ~ -124 dBFS, completely inaudible) so iPadOS never
-    /// optimizes away an all-zero buffer and strictly maintains the `UIBackgroundModes: audio` assertion.
+    /// Secondary fallback player (only used when full-duplex mic engine cannot start yet).
     private static func makeKeepAliveWavData() -> Data {
         let sampleRate: UInt32 = 48_000
         let sampleCount: Int = 48_000
@@ -492,13 +589,13 @@ public final class UltrasonicRecorder: ObservableObject {
         appendLE(UInt32(36) + dataBytes)
         wav.append(contentsOf: "WAVE".utf8)
         wav.append(contentsOf: "fmt ".utf8)
-        appendLE(UInt32(16))        // PCM fmt chunk size
-        appendLE(UInt16(1))         // PCM format
-        appendLE(UInt16(1))         // mono
+        appendLE(UInt32(16))
+        appendLE(UInt16(1))
+        appendLE(UInt16(1))
         appendLE(sampleRate)
-        appendLE(sampleRate * 2)    // byte rate
-        appendLE(UInt16(2))         // block align
-        appendLE(UInt16(16))        // bits per sample
+        appendLE(sampleRate * 2)
+        appendLE(UInt16(2))
+        appendLE(UInt16(16))
         wav.append(contentsOf: "data".utf8)
         appendLE(dataBytes)
 
@@ -509,22 +606,9 @@ public final class UltrasonicRecorder: ObservableObject {
         return wav
     }
 
-    private func startKeepAliveIfPossible() async {
-        guard backgroundKeepAliveEnabled else { return }
+    private func ensureFallbackPlayerRunning() {
+        guard backgroundKeepAliveEnabled, !isFullDuplexHot else { return }
         do {
-            try configureMeasurementAudioSession()
-            ensureForcedKeepAlivePlayerRunning()
-            startKeepAliveWatchdog()
-        } catch {
-            isKeepAliveActive = false
-            statusMessage = "后台保活启动失败：\(error.localizedDescription)"
-        }
-    }
-
-    private func ensureForcedKeepAlivePlayerRunning() {
-        guard backgroundKeepAliveEnabled else { return }
-        do {
-            try AVAudioSession.sharedInstance().setActive(true, options: [])
             if keepAliveAudioPlayer == nil {
                 let player = try AVAudioPlayer(data: Self.makeKeepAliveWavData())
                 player.numberOfLoops = -1
@@ -538,8 +622,34 @@ public final class UltrasonicRecorder: ObservableObject {
             isKeepAliveActive = keepAliveAudioPlayer?.isPlaying == true
         } catch {
             isKeepAliveActive = false
-            statusMessage = "强制后台保活异常：\(error.localizedDescription)"
         }
+    }
+
+    private func stopFallbackPlayerOnly() {
+        keepAliveAudioPlayer?.stop()
+        keepAliveAudioPlayer = nil
+    }
+
+    private func startKeepAliveIfPossible() async {
+        guard backgroundKeepAliveEnabled else { return }
+        let granted = await requestMicrophonePermission()
+        guard granted else {
+            isKeepAliveActive = false
+            isFullDuplexHot = false
+            statusMessage = "未授予麦克风权限，无法开启后台全双工保活"
+            return
+        }
+
+        do {
+            try ensureFullDuplexEngineRunning(forceReconfigure: !isSessionConfigured || !audioEngine.isRunning)
+            statusMessage = "全双工后台热备已就绪（切入连续互通/随航仍可测位）"
+        } catch {
+            isFullDuplexHot = false
+            // Keep secondary audio loop alive if available so process remains responsive until healed.
+            ensureFallbackPlayerRunning()
+            statusMessage = error.localizedDescription
+        }
+        startKeepAliveWatchdog()
     }
 
     private func startKeepAliveWatchdog() {
@@ -548,8 +658,16 @@ public final class UltrasonicRecorder: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(15))
                 guard !Task.isCancelled, let self, self.backgroundKeepAliveEnabled else { break }
-                if self.keepAliveAudioPlayer?.isPlaying != true {
-                    self.ensureForcedKeepAlivePlayerRunning()
+                // Only attempt restart if engine actually died — never call setActive(true) unnecessarily!
+                if self.persistentTapInstalled && self.audioEngine.isRunning && !self.isInterrupted {
+                    self.isFullDuplexHot = true
+                    self.isKeepAliveActive = true
+                    continue
+                }
+                if UIApplication.shared.applicationState == .active {
+                    try? self.ensureFullDuplexEngineRunning(forceReconfigure: true)
+                } else {
+                    self.ensureFallbackPlayerRunning()
                 }
             }
         }
@@ -558,20 +676,26 @@ public final class UltrasonicRecorder: ObservableObject {
     private func stopKeepAlive() {
         keepAliveWatchdogTask?.cancel()
         keepAliveWatchdogTask = nil
-        keepAliveAudioPlayer?.stop()
-        keepAliveAudioPlayer = nil
+        stopFallbackPlayerOnly()
+        isFullDuplexHot = false
         isKeepAliveActive = false
     }
 
     private func stopEngineIfIdle() {
         guard !isRecording, !backgroundKeepAliveEnabled else { return }
+        if persistentTapInstalled {
+            audioEngine.inputNode.removeTap(onBus: 0)
+            persistentTapInstalled = false
+        }
         if audioEngine.isRunning {
             audioEngine.stop()
         }
+        isSessionConfigured = false
+        isFullDuplexHot = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
-    private func observeInterruptions() {
+    private func observeLifecycleNotifications() {
         interruptionObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
             object: AVAudioSession.sharedInstance(),
@@ -587,13 +711,20 @@ public final class UltrasonicRecorder: ObservableObject {
                 guard let self else { return }
                 switch type {
                 case .began:
+                    self.isInterrupted = true
+                    self.isFullDuplexHot = false
                     self.cancelCapture()
                     self.isKeepAliveActive = false
                     self.statusMessage = "音频会话被系统中断，等待恢复..."
                 case .ended:
+                    self.isInterrupted = false
                     if self.backgroundKeepAliveEnabled {
-                        try? self.configureMeasurementAudioSession()
-                        self.ensureForcedKeepAlivePlayerRunning()
+                        do {
+                            try self.ensureFullDuplexEngineRunning(forceReconfigure: true)
+                        } catch {
+                            self.ensureFallbackPlayerRunning()
+                            self.statusMessage = error.localizedDescription
+                        }
                     }
                 @unknown default:
                     break
@@ -608,7 +739,13 @@ public final class UltrasonicRecorder: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.backgroundKeepAliveEnabled else { return }
-                self.ensureForcedKeepAlivePlayerRunning()
+                // Do NOT call setActive(true) if the engine is already healthy!
+                if self.persistentTapInstalled && self.audioEngine.isRunning && !self.isInterrupted {
+                    return
+                }
+                if UIApplication.shared.applicationState == .active {
+                    try? self.ensureFullDuplexEngineRunning(forceReconfigure: true)
+                }
             }
         }
 
@@ -619,7 +756,26 @@ public final class UltrasonicRecorder: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.backgroundKeepAliveEnabled else { return }
-                self.ensureForcedKeepAlivePlayerRunning()
+                // Never call setActive(true) while entering background if already warm!
+                if self.persistentTapInstalled && self.audioEngine.isRunning {
+                    self.isFullDuplexHot = true
+                    self.isKeepAliveActive = true
+                } else {
+                    self.ensureFallbackPlayerRunning()
+                }
+            }
+        }
+
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.backgroundKeepAliveEnabled else { return }
+                if !(self.persistentTapInstalled && self.audioEngine.isRunning && !self.isInterrupted) {
+                    await self.startKeepAliveIfPossible()
+                }
             }
         }
     }

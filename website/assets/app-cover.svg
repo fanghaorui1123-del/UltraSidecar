@@ -1,0 +1,298 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">
+  <defs>
+    <!-- Studio obsidian backdrop -->
+    <radialGradient id="studioBg" cx="62%" cy="42%" r="76%">
+      <stop offset="0%" stop-color="#152344"/>
+      <stop offset="46%" stop-color="#0b1224"/>
+      <stop offset="100%" stop-color="#04070e"/>
+    </radialGradient>
+
+    <!-- Atmospheric cyan-indigo light bloom -->
+    <radialGradient id="bloomCyan" cx="56%" cy="54%" r="36%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.28"/>
+      <stop offset="50%" stop-color="#6366f1" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#04070e" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="bloomEmerald" cx="76%" cy="50%" r="24%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.26"/>
+      <stop offset="60%" stop-color="#0ea5e9" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#04070e" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Subtle desk surface gradient -->
+    <linearGradient id="deskSurface" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0e172a" stop-opacity="0.88"/>
+      <stop offset="45%" stop-color="#080d1a" stop-opacity="0.98"/>
+      <stop offset="100%" stop-color="#04070f" stop-opacity="1"/>
+    </linearGradient>
+
+    <!-- Fine anodized aluminum rim -->
+    <linearGradient id="aluRim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#dce7f7"/>
+      <stop offset="25%" stop-color="#7c90b5"/>
+      <stop offset="65%" stop-color="#2e3b56"/>
+      <stop offset="100%" stop-color="#94a8cb"/>
+    </linearGradient>
+    <linearGradient id="deckGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2d3952"/>
+      <stop offset="20%" stop-color="#8da1c4"/>
+      <stop offset="55%" stop-color="#4e6082"/>
+      <stop offset="88%" stop-color="#93a7c9"/>
+      <stop offset="100%" stop-color="#2a354d"/>
+    </linearGradient>
+
+    <!-- MacBook Wallpaper -->
+    <linearGradient id="macWall" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#091532"/>
+      <stop offset="42%" stop-color="#1d3b8b"/>
+      <stop offset="78%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#312e81"/>
+    </linearGradient>
+    <radialGradient id="macWallGlow1" cx="22%" cy="74%" r="60%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.72"/>
+      <stop offset="60%" stop-color="#6366f1" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#091532" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="macWallGlow2" cx="84%" cy="22%" r="55%">
+      <stop offset="0%" stop-color="#818cf8" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#091532" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- iPad Wallpaper (Sidecar extension!) -->
+    <linearGradient id="ipadWall" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0a2540"/>
+      <stop offset="46%" stop-color="#0369a1"/>
+      <stop offset="82%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#1e1b4b"/>
+    </linearGradient>
+    <radialGradient id="ipadWallGlow" cx="20%" cy="48%" r="72%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.68"/>
+      <stop offset="55%" stop-color="#38bdf8" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#0a2540" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Wavefront color gradients -->
+    <linearGradient id="leftWaveGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#818cf8" stop-opacity="0.08"/>
+    </linearGradient>
+    <linearGradient id="rightWaveGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#a78bfa" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0.1"/>
+    </linearGradient>
+    <linearGradient id="seamGlow" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0"/>
+      <stop offset="48%" stop-color="#7dd3fc" stop-opacity="0.95"/>
+      <stop offset="52%" stop-color="#6ee7b7" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Glass sheen -->
+    <linearGradient id="glassReflect" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.19"/>
+      <stop offset="30%" stop-color="#ffffff" stop-opacity="0.04"/>
+      <stop offset="31%" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Subtle floor perspective grid -->
+    <pattern id="deskGrid" width="80" height="80" patternUnits="userSpaceOnUse">
+      <path d="M 80 0 L 0 0 0 80" fill="none" stroke="#93c5fd" stroke-opacity="0.04" stroke-width="1"/>
+    </pattern>
+
+    <!-- Filters -->
+    <filter id="softGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="8" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="heavyGlow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="18" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="shadowXL" x="-20%" y="-20%" width="140%" height="160%">
+      <feDropShadow dx="0" dy="38" stdDeviation="32" flood-color="#000208" flood-opacity="0.78"/>
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.5"/>
+    </filter>
+
+    <filter id="groundBlur" x="-40%" y="-80%" width="180%" height="260%">
+      <feGaussianBlur stdDeviation="24"/>
+    </filter>
+    <clipPath id="macScreenClip">
+      <rect x="444" y="256" width="760" height="476" rx="18"/>
+    </clipPath>
+    <clipPath id="ipadScreenClip">
+      <rect x="1312" y="346" width="356" height="466" rx="22"/>
+    </clipPath>
+  </defs>
+
+  <!-- Studio backdrop -->
+  <rect width="1920" height="1080" fill="url(#studioBg)"/>
+  <rect width="1920" height="1080" fill="url(#bloomCyan)"/>
+  <rect width="1920" height="1080" fill="url(#bloomEmerald)"/>
+
+  <!-- Subtle architectural coordinate grid in upper air -->
+  <g fill="none" stroke="#93c5fd" stroke-opacity="0.055" stroke-width="1.2">
+    <circle cx="824" cy="768" r="340"/>
+    <circle cx="824" cy="768" r="520" stroke-dasharray="6 14"/>
+    <circle cx="824" cy="768" r="700"/>
+    <circle cx="824" cy="768" r="880" stroke-dasharray="4 18"/>
+  </g>
+
+  <!-- Desk Surface Plane -->
+  <path d="M 0 742 L 1920 742 L 1920 1080 L 0 1080 Z" fill="url(#deskSurface)"/>
+  <path d="M 0 742 L 1920 742" stroke="#93c5fd" stroke-opacity="0.16" stroke-width="1.5"/>
+  <rect x="0" y="742" width="1920" height="338" fill="url(#deskGrid)" opacity="0.65"/>
+
+  <!-- Soft ambient desk shadows under both devices -->
+  <ellipse cx="754" cy="804" rx="510" ry="44" fill="#000207" fill-opacity="0.80" filter="url(#groundBlur)"/>
+  <ellipse cx="1552" cy="848" rx="220" ry="30" fill="#000207" fill-opacity="0.76" filter="url(#groundBlur)"/>
+  <!-- Colored desk reflection spill -->
+  <ellipse cx="754" cy="806" rx="430" ry="26" fill="#38bdf8" fill-opacity="0.14" filter="url(#heavyGlow)"/>
+  <ellipse cx="1552" cy="848" rx="170" ry="22" fill="#34d399" fill-opacity="0.16" filter="url(#heavyGlow)"/>
+
+  <!-- Acoustic TDM Wavefront Rings radiating across the desk from LEFT Speaker (t=0, cyan) -->
+  <g transform="translate(-70, 0)" fill="none" stroke-linecap="round" filter="url(#softGlow)">
+    <ellipse cx="486" cy="770" rx="140" ry="44" stroke="#38bdf8" stroke-opacity="0.42" stroke-width="2.6"/>
+    <ellipse cx="486" cy="770" rx="280" ry="88" stroke="#38bdf8" stroke-opacity="0.30" stroke-width="2.2"/>
+    <ellipse cx="486" cy="770" rx="440" ry="138" stroke="#38bdf8" stroke-opacity="0.20" stroke-width="1.8" stroke-dasharray="14 10"/>
+    <ellipse cx="486" cy="770" rx="620" ry="194" stroke="#38bdf8" stroke-opacity="0.12" stroke-width="1.5"/>
+  </g>
+
+  <!-- Acoustic TDM Wavefront Rings radiating from RIGHT Speaker (t=+100ms, indigo/emerald) -->
+  <g transform="translate(-70, 0)" fill="none" stroke-linecap="round" filter="url(#softGlow)">
+    <ellipse cx="1162" cy="770" rx="108" ry="34" stroke="#a78bfa" stroke-opacity="0.76" stroke-width="3"/>
+    <ellipse cx="1162" cy="770" rx="214" ry="68" stroke="#818cf8" stroke-opacity="0.58" stroke-width="2.6"/>
+    <ellipse cx="1162" cy="770" rx="330" ry="104" stroke="url(#rightWaveGrad)" stroke-opacity="0.44" stroke-width="2.2"/>
+    <ellipse cx="1162" cy="770" rx="460" ry="144" stroke="#34d399" stroke-opacity="0.24" stroke-width="1.6" stroke-dasharray="10 10"/>
+  </g>
+
+  <!-- Crisp airborne ultrasonic wavefront arcs in the open gap between MacBook and iPad -->
+  <g fill="none" stroke-linecap="round" filter="url(#softGlow)">
+    <path d="M 1196 490 Q 1246 565 1196 640" stroke="#38bdf8" stroke-width="6.5" stroke-opacity="0.92"/>
+    <path d="M 1228 450 Q 1292 565 1228 680" stroke="#818cf8" stroke-width="5.5" stroke-opacity="0.86"/>
+    <path d="M 1262 414 Q 1338 565 1262 716" stroke="#34d399" stroke-width="4.2" stroke-opacity="0.88"/>
+  </g>
+
+  <!-- Subtle floating alignment seam glow (automatic magnetic Sidecar snap) -->
+  <line x1="1296" y1="360" x2="1296" y2="792" stroke="url(#seamGlow)" stroke-width="2" stroke-opacity="0.65" filter="url(#softGlow)"/>
+
+  <!-- MacBook Air (Main Host Display) -->
+  <g transform="translate(-70, 0)" filter="url(#shadowXL)">
+    <!-- Outer aluminum lid -->
+    <rect x="424" y="236" width="800" height="516" rx="32" fill="url(#aluRim)"/>
+    <!-- Black bezel -->
+    <rect x="432" y="244" width="784" height="500" rx="26" fill="#060912"/>
+
+    <!-- Screen wallpaper & minimal abstract graphics -->
+    <g clip-path="url(#macScreenClip)">
+      <rect x="444" y="256" width="760" height="476" fill="url(#macWall)"/>
+      <rect x="444" y="256" width="760" height="476" fill="url(#macWallGlow1)"/>
+      <rect x="444" y="256" width="760" height="476" fill="url(#macWallGlow2)"/>
+
+      <!-- Flowing luminous ribbon waves extending rightward seamlessly toward the iPad -->
+      <path d="M 410 610 C 570 460, 760 660, 1020 460 C 1110 390, 1170 410, 1230 432 L 1230 760 L 410 760 Z" fill="#0ea5e9" fill-opacity="0.22"/>
+      <path d="M 410 656 C 600 520, 820 620, 1230 448" fill="none" stroke="#7dd3fc" stroke-opacity="0.58" stroke-width="3.5"/>
+      <path d="M 410 688 C 620 568, 860 662, 1230 492" fill="none" stroke="#a5b4fc" stroke-opacity="0.40" stroke-width="2.2"/>
+      <path d="M 410 712 C 640 612, 900 688, 1230 538" fill="none" stroke="#34d399" stroke-opacity="0.30" stroke-width="1.8"/>
+
+      <!-- Minimal translucent macOS window showing abstract chirp pulse wave (NO text) -->
+      <rect x="524" y="348" width="380" height="218" rx="18" fill="#ffffff" fill-opacity="0.065" stroke="#ffffff" stroke-opacity="0.18" stroke-width="1.4"/>
+      <circle cx="552" cy="376" r="5" fill="#fb7185" fill-opacity="0.8"/>
+      <circle cx="570" cy="376" r="5" fill="#fbbf24" fill-opacity="0.8"/>
+      <circle cx="588" cy="376" r="5" fill="#34d399" fill-opacity="0.8"/>
+      <!-- Clean abstract chirp pulse envelope curve inside window -->
+      <path d="M 556 486 L 620 486 C 638 486, 646 420, 660 420 C 674 420, 682 486, 700 486 L 748 486 C 766 486, 774 434, 788 434 C 802 434, 810 486, 828 486 L 872 486" fill="none" stroke="#38bdf8" stroke-width="3.2" stroke-linecap="round" filter="url(#softGlow)"/>
+      <path d="M 556 486 L 872 486" stroke="#94a3b8" stroke-opacity="0.22" stroke-width="1.2"/>
+
+      <!-- Subtle glass Dock pill -->
+      <rect x="650" y="688" width="348" height="28" rx="14" fill="#ffffff" fill-opacity="0.10" stroke="#ffffff" stroke-opacity="0.16" stroke-width="1"/>
+      <circle cx="688" cy="702" r="7" fill="#38bdf8" fill-opacity="0.8"/>
+      <circle cx="718" cy="702" r="7" fill="#818cf8" fill-opacity="0.8"/>
+      <circle cx="748" cy="702" r="7" fill="#34d399" fill-opacity="0.8"/>
+      <circle cx="778" cy="702" r="7" fill="#e2e8f0" fill-opacity="0.5"/>
+      <circle cx="808" cy="702" r="7" fill="#f472b6" fill-opacity="0.65"/>
+
+      <!-- Diagonal studio glass sheen -->
+      <rect x="444" y="256" width="760" height="476" fill="url(#glassReflect)"/>
+    </g>
+
+    <!-- Camera notch -->
+    <path d="M 768 256 h 112 v 14 a 9 9 0 0 1 -9 9 h -94 a 9 9 0 0 1 -9 -9 z" fill="#060912"/>
+    <circle cx="824" cy="267" r="3" fill="#1e293b"/>
+
+    <!-- MacBook lower aluminum chassis -->
+    <rect x="348" y="750" width="952" height="36" rx="14" fill="url(#deckGrad)"/>
+    <rect x="368" y="751" width="912" height="2.2" rx="1" fill="#e2e8f0" fill-opacity="0.6"/>
+    <rect x="756" y="750" width="136" height="12" rx="6" fill="#111827" fill-opacity="0.8"/>
+
+    <!-- Glowing L & R built-in acoustic speaker points -->
+    <g filter="url(#softGlow)">
+      <circle cx="486" cy="768" r="6" fill="#7dd3fc"/>
+      <circle cx="486" cy="768" r="14" fill="#38bdf8" fill-opacity="0.24"/>
+      <circle cx="1162" cy="768" r="6" fill="#c4b5fd"/>
+      <circle cx="1162" cy="768" r="14" fill="#818cf8" fill-opacity="0.26"/>
+    </g>
+  </g>
+
+  <!-- iPad Companion Display (Right Side, gracefully docked with open acoustic gap) -->
+  <g transform="translate(62, 0)" filter="url(#shadowXL)">
+    <!-- Minimalist aluminum stand stem behind iPad -->
+    <path d="M 1474 824 L 1506 824 L 1524 852 L 1456 852 Z" fill="#334155"/>
+    <ellipse cx="1490" cy="854" rx="92" ry="9" fill="#475569"/>
+    <ellipse cx="1490" cy="853" rx="84" ry="6" fill="#64748b" fill-opacity="0.5"/>
+
+    <!-- iPad outer anodized bezel -->
+    <rect x="1288" y="322" width="404" height="514" rx="38" fill="url(#aluRim)"/>
+    <!-- Black glass bezel -->
+    <rect x="1296" y="330" width="388" height="498" rx="32" fill="#060912"/>
+
+    <!-- iPad screen content -->
+    <g clip-path="url(#ipadScreenClip)">
+      <rect x="1312" y="346" width="356" height="466" fill="url(#ipadWall)"/>
+      <rect x="1312" y="346" width="356" height="466" fill="url(#ipadWallGlow)"/>
+
+      <!-- Continuous luminous Sidecar ribbon flowing across from Mac -->
+      <path d="M 1290 458 C 1410 420, 1520 558, 1690 452 L 1690 830 L 1290 830 Z" fill="#34d399" fill-opacity="0.20"/>
+      <path d="M 1290 472 C 1420 440, 1525 568, 1690 472" fill="none" stroke="#6ee7b7" stroke-opacity="0.68" stroke-width="3.5"/>
+      <path d="M 1290 510 C 1430 480, 1538 602, 1690 520" fill="none" stroke="#7dd3fc" stroke-opacity="0.48" stroke-width="2.2"/>
+      <path d="M 1290 548 C 1440 524, 1546 632, 1690 568" fill="none" stroke="#a5b4fc" stroke-opacity="0.32" stroke-width="1.8"/>
+
+      <!-- Minimal spatial lock reticle inside iPad screen -->
+      <g transform="translate(1490, 560)">
+        <circle r="58" fill="#ffffff" fill-opacity="0.07" stroke="#6ee7b7" stroke-opacity="0.52" stroke-width="1.8"/>
+        <circle r="38" fill="none" stroke="#7dd3fc" stroke-opacity="0.35" stroke-width="1.4" stroke-dasharray="6 6"/>
+        <path d="M -20 0 L 20 0 M 6 -14 L 20 0 L 6 14" fill="none" stroke="#ecfdf5" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+
+      <!-- Glass sheen -->
+      <rect x="1312" y="346" width="356" height="466" fill="url(#glassReflect)"/>
+    </g>
+
+    <!-- Front camera lens dot -->
+    <circle cx="1490" cy="338" r="3.4" fill="#1e293b"/>
+
+    <!-- Receiving MEMS Microphone lock pulse dot on iPad left edge -->
+    <g filter="url(#heavyGlow)">
+      <circle cx="1296" cy="565" r="18" fill="#34d399" fill-opacity="0.35"/>
+      <circle cx="1296" cy="565" r="8" fill="#6ee7b7"/>
+      <circle cx="1296" cy="565" r="3.5" fill="#ecfdf5"/>
+    </g>
+  </g>
+
+  <!-- Subtle dark vignette on left/edges so website typography can breathe -->
+  <linearGradient id="leftVignette" x1="0%" y1="0%" x2="55%" y2="0%">
+    <stop offset="0%" stop-color="#04070e" stop-opacity="0.72"/>
+    <stop offset="55%" stop-color="#04070e" stop-opacity="0.16"/>
+    <stop offset="100%" stop-color="#04070e" stop-opacity="0"/>
+  </linearGradient>
+  <rect width="1920" height="1080" fill="url(#leftVignette)"/>
+
+  <!-- Fine cinematic top edge highlight -->
+  <rect x="0" y="0" width="1920" height="2" fill="#38bdf8" fill-opacity="0.18"/>
+</svg>

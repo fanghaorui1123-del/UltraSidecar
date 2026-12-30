@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UltraSidecar — 零硬件超声波随航自动排屏</title>
+  <meta name="description" content="Zero-hardware ultrasonic TDM TDOA + IMU + barometer spatial positioning and automatic Sidecar display arrangement for MacBook and iPad." />
+  <link rel="icon" type="image/png" href="assets/app-icon.png" />
+  <meta property="og:title" content="UltraSidecar" />
+  <meta property="og:description" content="Zero-hardware ultrasonic positioning & automatic Sidecar display arrangement for MacBook and iPad." />
+  <meta property="og:image" content="assets/app-cover.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body id="top">
+  <!-- Sticky Glass Navigation -->
+  <div class="nav-wrap">
+    <nav class="container nav">
+      <a class="brand" href="#top">
+        <img src="assets/app-icon.png" alt="UltraSidecar Icon" />
+        <span>UltraSidecar</span>
+        <span class="brand-version">v1.0.0</span>
+      </a>
+
+      <div class="nav-links">
+        <a href="#overview" data-i18n="nav_overview">概览</a>
+        <a href="#demo" data-i18n="nav_demo">交互演示</a>
+        <a href="#tech" data-i18n="nav_tech">核心原理</a>
+        <a href="#brand" data-i18n="nav_brand">App 封面</a>
+        <a href="#downloads" data-i18n="nav_downloads">下载</a>
+        <a href="#guide" data-i18n="nav_guide">安装指南</a>
+      </div>
+
+      <div class="nav-actions">
+        <div class="lang-toggle" role="group" aria-label="Language toggle">
+          <button class="lang-btn active" data-lang="zh" type="button">中</button>
+          <button class="lang-btn" data-lang="en" type="button">EN</button>
+        </div>
+        <a class="btn btn-primary btn-sm" href="#downloads" data-i18n="nav_dl_btn">立即下载</a>
+      </div>
+    </nav>
+  </div>
+
+  <!-- Hero Section -->
+  <header class="hero" id="overview">
+    <div class="container">
+      <div class="hero-top">
+        <div class="eyebrow">
+          <span class="eyebrow-dot"></span>
+          <span data-i18n="hero_eyebrow">Apple Silicon MacBook + iPad · 零额外硬件</span>
+        </div>
+        <h1>
+          <span data-i18n="hero_title_1">放下 iPad，</span><br />
+          <span class="gradient-text" data-i18n="hero_title_2">随航自动归位。</span>
+        </h1>
+        <p class="hero-subtitle" data-i18n="hero_subtitle">
+          利用 MacBook 内建双扬声器发射 17.8–19.3 kHz 时分复用（TDM）超声波 Chirp，结合 iPad 陀螺仪搬动触发与气压计倾角融合，自动识别左、右、正上、正下方位并实时排列随航屏幕。
+        </p>
+
+        <div class="hero-ctas">
+          <a class="btn btn-primary btn-lg" href="downloads/UltraSidecar-macOS.zip" download>
+            <span>⬇</span>
+            <span data-i18n="hero_cta_mac">下载 macOS 版</span>
+          </a>
+          <a class="btn btn-secondary btn-lg" href="downloads/UltraSidecarCompanion.ipa" download>
+            <span>📱</span>
+            <span data-i18n="hero_cta_ipad">下载 iPadOS (.ipa)</span>
+          </a>
+          <a class="btn btn-ghost btn-lg" href="https://github.com/fanghaorui1123-del/UltraSidecar" target="_blank" rel="noopener">
+            <span data-i18n="hero_cta_github">GitHub 源码</span>
+          </a>
+        </div>
+
+        <div class="hero-pills">
+          <span class="pill" data-i18n="pill_1">17.8–19.3 kHz TDM</span>
+          <span class="pill" data-i18n="pill_2">免跨设备时钟同步</span>
+          <span class="pill" data-i18n="pill_3">Swift 6 零第三方依赖</span>
+          <span class="pill" data-i18n="pill_4">左 / 右 / 上 / 下四向排屏</span>
+        </div>
+      </div>
+
+      <!-- Hero App Cover Art -->
+      <div class="cover-frame">
+        <img src="assets/app-cover.png" alt="UltraSidecar Hero Cover — MacBook Air and iPad communicating with ultrasonic wavefronts" />
+        <div class="cover-overlay-badge">
+          <img src="assets/app-icon.png" alt="UltraSidecar App Icon" />
+          <div>
+            <div class="cover-overlay-title">UltraSidecar</div>
+            <div class="cover-overlay-sub" data-i18n="cover_badge_sub">macOS 菜单栏宿主 · iPadOS 后台伴侣</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Verification Metrics Strip -->
+  <section class="section" style="padding-top: 24px; padding-bottom: 24px;">
+    <div class="container">
+      <div class="metrics-row">
+        <div class="card metric-card">
+          <div class="metric-val">16/16</div>
+          <div class="metric-label" data-i18n="metrics_1">macOS 自动化自测通过</div>
+        </div>
+        <div class="card metric-card">
+          <div class="metric-val">8/8</div>
+          <div class="metric-label" data-i18n="metrics_2">iPadOS IMU 状态机测试通过</div>
+        </div>
+        <div class="card metric-card">
+          <div class="metric-val">0.01–0.15</div>
+          <div class="metric-label" data-i18n="metrics_3">合成信号亚采样误差（采样点）</div>
+        </div>
+        <div class="card metric-card">
+          <div class="metric-val">0</div>
+          <div class="metric-label" data-i18n="metrics_4">第三方依赖（纯原生 Apple 框架）</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Interactive 4-Way Spatial Demo -->
+  <section class="section" id="demo">
+    <div class="container">
+      <div class="section-header">
+        <div class="section-kicker" data-i18n="sim_kicker">Interactive Simulation</div>
+        <h2 class="section-title" data-i18n="sim_title">四向空间定位交互演示</h2>
+        <p class="section-desc" data-i18n="sim_desc">
+          点击任意方位，模拟 MacBook 左右扬声器分时发射超声波、iPad 采集 TDOA 与倾角并自动更新 macOS 副屏坐标。
+        </p>
+      </div>
+
+      <div class="card sim-grid">
+        <div class="sim-stage" aria-label="Interactive MacBook and iPad spatial demo">
+          <div class="sim-mac">
+            <span class="sim-mac-label">MacBook Air</span>
+            <span class="sim-mac-sub" data-i18n="sim_mac_sub">内建双扬声器 L / R</span>
+            <span class="sim-speaker-dot left" id="speakerL">
+              <span class="sim-pulse" id="waveL" style="left: 50%; top: 50%; transform: translate(-50%, -50%);"></span>
+            </span>
+            <span class="sim-speaker-dot right" id="speakerR">
+              <span class="sim-pulse right" id="waveR" style="left: 50%; top: 50%; transform: translate(-50%, -50%);"></span>
+            </span>
+          </div>
+
+          <div class="sim-ipad pos-right" id="simIpad">
+            <span class="sim-ipad-title">iPad</span>
+            <span class="sim-ipad-tag" id="simIpadTag">右侧 (Δt&gt;0)</span>
+          </div>
+        </div>
+
+        <div class="sim-controls">
+          <div class="pos-buttons">
+            <button class="pos-btn" data-pos="left" type="button" data-i18n="sim_left">⬅ 左侧 (Left)</button>
+            <button class="pos-btn active" data-pos="right" type="button" data-i18n="sim_right">➡ 右侧 (Right)</button>
+            <button class="pos-btn" data-pos="top" type="button" data-i18n="sim_top">⬆ 正上方 (Top)</button>
+            <button class="pos-btn" data-pos="bottom" type="button" data-i18n="sim_bottom">⬇ 正下方 (Bottom)</button>
+          </div>
+
+          <div class="telemetry-grid">
+            <div class="telemetry-item">
+              <div class="k" data-i18n="sim_k_pos">判定方位</div>
+              <div class="v accent" id="simValPos">右侧 · 低于 Mac</div>
+            </div>
+            <div class="telemetry-item">
+              <div class="k" data-i18n="sim_k_dt">相对时差 Δt</div>
+              <div class="v" id="simValDt">+0.84 ms</div>
+            </div>
+            <div class="telemetry-item">
+              <div class="k" data-i18n="sim_k_dn">采样差 Δn (48 kHz)</div>
+              <div class="v" id="simValDn">+40.3</div>
+            </div>
+            <div class="telemetry-item">
+              <div class="k" data-i18n="sim_k_path">声程差</div>
+              <div class="v" id="simValPath">+28.8 cm</div>
+            </div>
+            <div class="telemetry-item">
+              <div class="k" data-i18n="sim_k_pitch">屏幕倾角 Pitch</div>
+              <div class="v" id="simValPitch">+48°</div>
+            </div>
+            <div class="telemetry-item">
+              <div class="k" data-i18n="sim_k_alt">气压高度变化 Δh</div>
+              <div class="v" id="simValAlt">-0.02 m</div>
+            </div>
+            <div class="telemetry-item">
+              <div class="k" data-i18n="sim_k_origin">Sidecar 目标坐标</div>
+              <div class="v" id="simValOrigin">(1470, 148)</div>
+            </div>
+            <div class="telemetry-item">
+              <div class="k" data-i18n="sim_k_conf">有效对 / 置信度</div>
+              <div class="v accent" id="simValConf">3/3 · 94%</div>
+            </div>
+          </div>
+
+          <p class="sim-note" data-i18n="sim_note">
+            * 演示为物理模型实时估算（基线间距 28 cm，声速 343 m/s）；实际桌面 SNR 受距离、朝向与环境反射影响。
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Technical Architecture Section -->
+  <section class="section" id="tech">
+    <div class="container">
+      <div class="section-header">
+        <div class="section-kicker" data-i18n="tech_kicker">Architecture &amp; DSP</div>
+        <h2 class="section-title" data-i18n="tech_title">三阶段混合感知管线</h2>
+        <p class="section-desc" data-i18n="tech_desc">
+          不需要摄像头、UWB 标签或额外传感器——把两台 Apple 设备自带的声学与惯性硬件榨干。
+        </p>
+      </div>
+
+      <div class="tech-grid">
+        <article class="card tech-card">
+          <div class="tech-step">STAGE 01 · TDM</div>
+          <h3 data-i18n="t1_title">同频 TDM 超声波发射</h3>
+          <p data-i18n="t1_desc">
+            实测发现 iPad 麦克风在 &gt;19.5 kHz 衰减显著。左声道在 t=0、右声道在同一 DAC 时钟下精确滞后 +100 ms 发射相同的 17.8–19.3 kHz 线性调频信号，彻底消除跨设备时钟同步与频响不对称。
+          </p>
+          <div class="tech-specs">
+            <span>48 kHz DAC</span>
+            <span>65 ms Chirp</span>
+            <span>+100 ms L→R</span>
+            <span>Tukey α=0.15</span>
+          </div>
+        </article>
+
+        <article class="card tech-card">
+          <div class="tech-step">STAGE 02 · DSP</div>
+          <h3 data-i18n="t2_title">vDSP 首达峰匹配滤波</h3>
+          <p data-i18n="t2_desc">
+            macOS 端用 Accelerate/vDSP 执行单次 FFT 解析包络匹配滤波（Hamming 参考窗抑制旁瓣），取物理窗口内首达峰做抛物线亚采样插值，抗桌面/墙面多径反射，且要求 ≥2/3 脉冲一致才排屏。
+          </p>
+          <div class="tech-specs">
+            <span>Accelerate/vDSP</span>
+            <span>Hamming -42 dB</span>
+            <span>≥ 2/3 Pairs</span>
+            <span>Spread ≤ 0.25 ms</span>
+          </div>
+        </article>
+
+        <article class="card tech-card">
+          <div class="tech-step">STAGE 03 · FUSION</div>
+          <h3 data-i18n="t3_title">IMU 触发与上下高低融合</h3>
+          <p data-i18n="t3_desc">
+            25 Hz 纯陀螺仪/加速度计状态机（避开 Mac 扬声器与磁吸壳磁场干扰）只在「拿起 → 移动 → 放稳」后唤醒测位；居中时结合重力倾角 pitchDeg 与 CMAltimeter 气压变化 Δh 区分上方与下方。
+          </p>
+          <div class="tech-specs">
+            <span>25 Hz CoreMotion</span>
+            <span>Pitch ≤18° / ≥25°</span>
+            <span>CMAltimeter Δh</span>
+            <span>CGDisplayOrigin</span>
+          </div>
+        </article>
+      </div>
+
+      <!-- Inline SVG TDM Timing Diagram -->
+      <div class="card diagram-card">
+        <div class="diagram-title">
+          <h4 data-i18n="diag_title">TDM 单 DAC 立体声发射时序（每轮 3 组脉冲，约 645 ms）</h4>
+          <div class="diagram-legend">
+            <span><i class="legend-dot" style="background: var(--cyan);"></i><span data-i18n="diag_left">左声道 (17.8–19.3 kHz)</span></span>
+            <span><i class="legend-dot" style="background: var(--indigo);"></i><span data-i18n="diag_right">右声道 (延迟 +100 ms)</span></span>
+            <span><i class="legend-dot" style="background: var(--emerald);"></i><span data-i18n="diag_gap">测量窗口 1.20 s</span></span>
+          </div>
+        </div>
+        <svg viewBox="0 0 960 164" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="TDM ultrasonic pulse timing diagram">
+          <!-- Timeline capture window bar -->
+          <rect x="60" y="16" width="840" height="22" rx="6" fill="rgba(52,211,153,0.12)" stroke="rgba(52,211,153,0.45)" stroke-width="1"/>
+          <text x="480" y="31" text-anchor="middle" fill="#6ee7b7" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="600">iPad 48 kHz Capture Window · 1,200 ms</text>
+
+          <!-- Channel labels -->
+          <text x="48" y="72" text-anchor="end" fill="#7dd3fc" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700">L</text>
+          <text x="48" y="116" text-anchor="end" fill="#a5b4fc" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700">R</text>
+
+          <!-- Baselines -->
+          <line x1="60" y1="68" x2="900" y2="68" stroke="rgba(148,163,184,0.25)" stroke-width="1"/>
+          <line x1="60" y1="112" x2="900" y2="112" stroke="rgba(148,163,184,0.25)" stroke-width="1"/>
+
+          <!-- Left Pulses (Pair 0,1,2) -->
+          <g fill="rgba(56,189,248,0.28)" stroke="#38bdf8" stroke-width="1.5">
+            <rect x="144" y="54" width="46" height="28" rx="5"/>
+            <rect x="312" y="54" width="46" height="28" rx="5"/>
+            <rect x="480" y="54" width="46" height="28" rx="5"/>
+          </g>
+          <g fill="#e0f2fe" font-family="ui-monospace, Menlo, monospace" font-size="10" text-anchor="middle">
+            <text x="167" y="72">L1</text>
+            <text x="335" y="72">L2</text>
+            <text x="503" y="72">L3</text>
+          </g>
+
+          <!-- Right Pulses (+100ms exact DAC offset) -->
+          <g fill="rgba(129,140,248,0.28)" stroke="#818cf8" stroke-width="1.5">
+            <rect x="214" y="98" width="46" height="28" rx="5"/>
+            <rect x="382" y="98" width="46" height="28" rx="5"/>
+            <rect x="550" y="98" width="46" height="28" rx="5"/>
+          </g>
+          <g fill="#ede9fe" font-family="ui-monospace, Menlo, monospace" font-size="10" text-anchor="middle">
+            <text x="237" y="116">R1</text>
+            <text x="405" y="116">R2</text>
+            <text x="573" y="116">R3</text>
+          </g>
+
+          <!-- Offset annotation -->
+          <path d="M 144 88 H 214" stroke="#34d399" stroke-width="1.4" stroke-dasharray="3 3"/>
+          <text x="179" y="142" text-anchor="middle" fill="#6ee7b7" font-family="ui-monospace, Menlo, monospace" font-size="10">+100 ms DAC</text>
+
+          <!-- Period annotation -->
+          <path d="M 144 150 H 312" stroke="#94a3b8" stroke-width="1"/>
+          <text x="228" y="162" text-anchor="middle" fill="#9fb0cc" font-family="ui-monospace, Menlo, monospace" font-size="10">240 ms period</text>
+
+          <!-- Axis ticks -->
+          <g fill="#6f82a3" font-family="ui-monospace, Menlo, monospace" font-size="10" text-anchor="middle">
+            <text x="60" y="142">0</text>
+            <text x="340" y="142">400</text>
+            <text x="620" y="142">800</text>
+            <text x="900" y="142">1200 ms</text>
+          </g>
+        </svg>
+      </div>
+    </div>
+  </section>
+
+  <!-- App Icon & Cover Showcase -->
+  <section class="section" id="brand">
+    <div class="container">
+      <div class="section-header">
+        <div class="section-kicker" data-i18n="brand_kicker">Visual Identity</div>
+        <h2 class="section-title" data-i18n="brand_title">App 图标与封面设计</h2>
+        <p class="section-desc" data-i18n="brand_desc">
+          采用午夜深空蓝与电光青/靛紫/翡翠绿声波配色，以极简铝制双屏剪影与连续流光壁纸直观传达「超声测向 · 自动随航排屏」。
+        </p>
+      </div>
+
+      <div class="brand-grid">
+        <div class="card icon-stage">
+          <div class="icon-sizes">
+            <div class="icon-sample">
+              <img class="icon-180" src="assets/app-icon.png" alt="App Icon 150px preview" />
+              <span>150px</span>
+            </div>
+            <div class="icon-sample">
+              <img class="icon-96" src="assets/app-icon.png" alt="App Icon 88px preview" />
+              <span>88px</span>
+            </div>
+            <div class="icon-sample">
+              <img class="icon-56" src="assets/app-icon.png" alt="App Icon 54px preview" />
+              <span>54px</span>
+            </div>
+            <div class="icon-sample">
+              <img class="icon-32" src="assets/app-icon.png" alt="App Icon 32px preview" />
+              <span>32px</span>
+            </div>
+          </div>
+
+          <div class="asset-meta-row">
+            <span class="meta-text" data-i18n="icon_meta">App Icon · 1024 × 1024 PNG / SVG（适配 macOS &amp; iPadOS）</span>
+            <div style="display: flex; gap: 8px;">
+              <a class="btn btn-secondary btn-sm" href="assets/app-icon.png" download data-i18n="dl_png">下载 PNG</a>
+              <a class="btn btn-ghost btn-sm" href="assets/app-icon.svg" download data-i18n="dl_svg">下载 SVG</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="card cover-preview-card">
+          <img src="assets/app-cover.png" alt="UltraSidecar 16:9 Cover Design" />
+          <div class="asset-meta-row">
+            <span class="meta-text" data-i18n="cover_meta">Hero Cover · 1920 × 1080 (16:9) PNG / SVG</span>
+            <div style="display: flex; gap: 8px;">
+              <a class="btn btn-secondary btn-sm" href="assets/app-cover.png" download data-i18n="dl_png">下载 PNG</a>
+              <a class="btn btn-ghost btn-sm" href="assets/app-cover.svg" download data-i18n="dl_svg">下载 SVG</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Downloads Center -->
+  <section class="section" id="downloads">
+    <div class="container">
+      <div class="section-header">
+        <div class="section-kicker" data-i18n="dl_kicker">Downloads · v1.0.0</div>
+        <h2 class="section-title" data-i18n="dl_title">下载 UltraSidecar</h2>
+        <p class="section-desc" data-i18n="dl_desc">
+          提供 macOS 原生应用包、云端编译的 iPadOS <code>.ipa</code>（可用 Sideloadly 免费签名）以及完整源码包。
+        </p>
+      </div>
+
+      <div class="downloads-grid">
+        <!-- macOS -->
+        <article class="card dl-card featured">
+          <div class="dl-top">
+            <span class="dl-badge blue" data-i18n="dl_mac_badge">推荐 · macOS 14+</span>
+            <span class="dl-size">234 KB</span>
+          </div>
+          <h3 data-i18n="dl_mac_title">macOS 菜单栏宿主</h3>
+          <p data-i18n="dl_mac_desc">即开即用的 UltraSidecar.app，内含 TDM 超声发射、音量临时提权恢复、CoreGraphics 自动排屏与 CLI 工具。</p>
+          <ul class="dl-list">
+            <li data-i18n="dl_mac_l1">Apple Silicon 原生 Release 构建</li>
+            <li data-i18n="dl_mac_l2">锁定内建扬声器，连着 AirPods 也不误播</li>
+            <li data-i18n="dl_mac_l3">仅排明确的 Sidecar 屏，支持一键恢复布局</li>
+          </ul>
+          <div class="dl-footer">
+            <a class="btn btn-primary" href="downloads/UltraSidecar-macOS.zip" download data-i18n="dl_mac_btn">下载 UltraSidecar-macOS.zip</a>
+            <div class="sha-box" title="SHA-256: b2829a868a7f4b78fa3f560f0e3d3ff27fa7a0ca626265742524cdd7570eaea5">SHA-256: b2829a868a7f…570eaea5</div>
+          </div>
+        </article>
+
+        <!-- iPadOS -->
+        <article class="card dl-card">
+          <div class="dl-top">
+            <span class="dl-badge" data-i18n="dl_ipad_badge">iPadOS 17+</span>
+            <span class="dl-size">355 KB</span>
+          </div>
+          <h3 data-i18n="dl_ipad_title">iPadOS 原生伴侣端</h3>
+          <p data-i18n="dl_ipad_desc">未签名 Release <code>.ipa</code>，配合 Sideloadly 用个人 Apple ID 即可安装（不越狱、不影响 AppleCare+）。</p>
+          <ul class="dl-list">
+            <li data-i18n="dl_ipad_l1">纯陀螺仪 + 气压计自动触发（无磁力计漂移）</li>
+            <li data-i18n="dl_ipad_l2">独立 AVAudioPlayer 后台保活 + 自动恢复</li>
+            <li data-i18n="dl_ipad_l3">Bonjour 零配置发现，支持远程触发开关</li>
+          </ul>
+          <div class="dl-footer">
+            <a class="btn btn-secondary" href="downloads/UltraSidecarCompanion.ipa" download data-i18n="dl_ipad_btn">下载 UltraSidecarCompanion.ipa</a>
+            <div class="sha-box" title="SHA-256: 26630600e0d034b43d5cdace072918e5ee86a4c4d2007194e841ec2eafb89c4d">SHA-256: 26630600e0d0…eafb89c4d</div>
+          </div>
+        </article>
+
+        <!-- Source + Web -->
+        <article class="card dl-card">
+          <div class="dl-top">
+            <span class="dl-badge purple" data-i18n="dl_src_badge">Source + Web Bridge</span>
+            <span class="dl-size">1.9 MB</span>
+          </div>
+          <h3 data-i18n="dl_src_title">完整源码与免安装网页版</h3>
+          <p data-i18n="dl_src_desc">包含 MacApp、iPadApp、HTTPS Safari 桥接端、install_mac.sh 一键安装脚本与 GitHub Actions CI。</p>
+          <ul class="dl-list">
+            <li data-i18n="dl_src_l1">不装 iPad App 也能用 Safari 快速体验</li>
+            <li data-i18n="dl_src_l2">含完整测试套件与跨端协议定义</li>
+            <li data-i18n="dl_src_l3">支持 GitHub Actions 云端免 Xcode 编译 IPA</li>
+          </ul>
+          <div class="dl-footer">
+            <a class="btn btn-ghost" href="downloads/UltraSidecar-complete.zip" download data-i18n="dl_src_btn">下载 UltraSidecar-complete.zip</a>
+            <div class="sha-box" title="SHA-256: 1dc3426b837ca0f22151f4ae4dfbbd6efc407ede45196f45fbed8f9091a7b831">SHA-256: 1dc3426b837c…91a7b831</div>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- Install Guide -->
+  <section class="section" id="guide">
+    <div class="container">
+      <div class="section-header">
+        <div class="section-kicker" data-i18n="guide_kicker">Quick Start</div>
+        <h2 class="section-title" data-i18n="guide_title">安装与使用指南</h2>
+        <p class="section-desc" data-i18n="guide_desc">首次配置仅需几分钟，后续开机与随航连接均可自动完成。</p>
+      </div>
+
+      <div class="tabs" role="tablist">
+        <button class="tab-btn active" data-tab="ipad" type="button" data-i18n="tab_ipad">iPadOS 安装 (Sideloadly)</button>
+        <button class="tab-btn" data-tab="mac" type="button" data-i18n="tab_mac">macOS 安装</button>
+        <button class="tab-btn" data-tab="web" type="button" data-i18n="tab_web">免安装 Safari 网页版</button>
+      </div>
+
+      <div class="card tab-panel active" id="panel-ipad">
+        <ol class="steps-list">
+          <li data-i18n="ipad_s1"><strong>下载工具：</strong>在 Mac 上打开 Sideloadly。</li>
+          <li data-i18n="ipad_s2"><strong>连接与签名：</strong>用 USB 线连接 iPad 并点「信任此电脑」，将 <code>UltraSidecarCompanion.ipa</code> 拖入 Sideloadly，填入个人 Apple ID 点 <strong>Start</strong>。</li>
+          <li data-i18n="ipad_s3"><strong>信任证书：</strong>安装完成后，在 iPad 打开「设置 → 通用 → VPN 与设备管理」信任自己的 Apple ID，并确认「隐私与安全性 → 开发者模式」已开启。</li>
+          <li data-i18n="ipad_s4"><strong>开始使用：</strong>打开桌面上的 UltraSidecar，允许本地网络、麦克风与运动权限，即可自动连上 Mac 菜单栏的 📡 图标。</li>
+        </ol>
+      </div>
+
+      <div class="card tab-panel" id="panel-mac">
+        <ol class="steps-list">
+          <li data-i18n="mac_s1"><strong>解压安装：</strong>下载 <code>UltraSidecar-macOS.zip</code> 解压后将 <code>UltraSidecar.app</code> 拖入「应用程序」文件夹。</li>
+          <li data-i18n="mac_s2"><strong>首次打开：</strong>顶部菜单栏会出现 <code>📡</code> 图标。</li>
+          <li>
+            <span data-i18n="mac_s3"><strong>从源码运行自测：</strong>如需验证声学与融合算法，可在终端执行：</span>
+            <pre class="code-block">cd MacApp &amp;&amp; swift build -c release &amp;&amp; swift run UltraSidecarSelfTest</pre>
+          </li>
+        </ol>
+      </div>
+
+      <div class="card tab-panel" id="panel-web">
+        <ol class="steps-list">
+          <li>
+            <span data-i18n="web_s1"><strong>启动本地 HTTPS 桥接：</strong>解压源码包后执行以下命令（零第三方 Python 依赖）：</span>
+            <pre class="code-block">cd MacApp &amp;&amp; swift build -c release --product UltraSidecarCLI &amp;&amp; cd ..
+python3 prototype/server.py --port 8443</pre>
+          </li>
+          <li data-i18n="web_s2"><strong>iPad Safari 打开：</strong>在同一 Wi-Fi 下访问终端打印的 <code>https://&lt;Mac局域网IP&gt;:8443</code>，信任自签名证书并授权麦克风与动作权限即可按需测位。</li>
+          <li data-i18n="web_s3"><strong>说明：</strong>切回随航全屏后 iPadOS 会挂起后台 Safari，因此持续后台自动触发请优先使用原生 iPadOS App。</li>
+        </ol>
+      </div>
+
+      <div class="safety-note">
+        <strong data-i18n="safety_title">安全与物理边界说明：</strong>
+        <span data-i18n="safety_body">
+          17.8–19.3 kHz 对部分年轻听觉或近距离高音量仍可能可闻；当前原生 Bonjour + TCP 协议面向个人可信局域网，尚未包含设备配对与 TLS 双向认证，请勿在公共 Wi-Fi 开启自动排屏与远程触发；纯双扬声器声程差无法独立区分上下，top/bottom 判断依赖屏幕倾角与可选气压计。
+        </span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Footer -->
+  <footer>
+    <div class="container footer-inner">
+      <div data-i18n="footer_note">UltraSidecar · 开源实验性工程演示 · 零第三方依赖</div>
+      <div class="footer-links">
+        <a href="https://github.com/fanghaorui1123-del/UltraSidecar" target="_blank" rel="noopener" data-i18n="footer_repo">GitHub 仓库</a>
+        <a href="https://github.com/fanghaorui1123-del/UltraSidecar/actions" target="_blank" rel="noopener" data-i18n="footer_ci">Actions 云端打包</a>
+        <a href="#top" data-i18n="footer_top">回到顶部</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

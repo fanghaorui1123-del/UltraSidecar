@@ -8,6 +8,9 @@ DerivedData/
 build/
 dist/
 *.ipa
+!website/downloads/*.ipa
+/UltraSidecar-complete.zip
+/UltraSidecarCompanion.ipa
 
 # Prototype compiled binary & runtime TLS certs
 prototype/acoustic_tool

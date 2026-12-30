@@ -1,5 +1,11 @@
 # UltraSidecar
 
+[中文](README.md) | [English](README_EN.md) · [在线演示与下载站](https://fanghaorui1123-del.github.io/UltraSidecar/)
+
+<p align="center">
+  <img src="website/assets/app-cover.png" alt="UltraSidecar Cover" width="100%" />
+</p>
+
 零额外硬件的 **MacBook + iPad 随航（Sidecar）自动排屏工具**：利用 MacBook 内建双扬声器发射同步时分复用（TDM）超声波 Chirp（`17.8–19.3 kHz`）+ iPad 单麦解析包络首达峰 TDOA 测向 + 屏幕倾角 / 气压计高低判断 + 陀螺仪搬动触发，自动识别 iPad 位于 Mac 的**左侧、右侧、正上方或正下方**，并调用 macOS CoreGraphics 自动调整随航副屏排列位置。
 
 ## 核心特性
