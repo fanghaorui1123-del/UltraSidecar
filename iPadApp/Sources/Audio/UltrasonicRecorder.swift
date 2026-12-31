@@ -495,7 +495,7 @@ public final class UltrasonicRecorder: ObservableObject {
                     return
                 } catch {
                     throw UltrasonicRecorderError.audioSessionError(
-                        "连续互通正在占用音频 (OSStatus 560557684)。请切回 UltraSidecar 前台一次以重新预热后台热备。"
+                        "连续互通正在占用音频 (OSStatus 560557684)。请切回 Bat 前台一次以重新预热后台热备。"
                     )
                 }
             }
