@@ -18,6 +18,13 @@ public enum WireProtocol {
         public var boostVolume: Bool?
         public var targetVolume: Float?
         public var gain: Float?
+        public var preferQuietEmit: Bool?
+
+        // remote_trigger / client_status fields (bidirectional Sidecar session awareness)
+        public var triggerReason: String?
+        public var sidecarActive: Bool?
+        public var appState: String?
+        public var wantsSidecarCheck: Bool?
 
         // emit_ack fields (Mac -> iPad)
         public var ok: Bool?

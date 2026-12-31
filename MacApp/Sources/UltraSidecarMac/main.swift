@@ -7,16 +7,29 @@ final class MenuBarController: NSObject, NSApplicationDelegate, CompanionServerD
     private var statusItem: NSStatusItem!
     private let server = CompanionServer()
 
+    private static let defaultsAutoArrangeKey = "ultrasidecar.autoArrange"
+    private static let defaultsBoostVolumeKey = "ultrasidecar.boostVolume"
+    private static let defaultsAllowUnmuteKey = "ultrasidecar.allowUnmute"
+    private static let defaultsQuietModeKey = "ultrasidecar.quietModeFirst"
+
     private let statusMenuItem = NSMenuItem(title: "状态: 等待 iPad 连接...", action: nil, keyEquivalent: "")
     private let resultMenuItem = NSMenuItem(title: "最近测位: 暂无", action: nil, keyEquivalent: "")
     private let autoArrangeItem = NSMenuItem(title: "自动调整随航屏幕位置", action: #selector(toggleAutoArrange), keyEquivalent: "")
-    private let boostVolumeItem = NSMenuItem(title: "测位时临时满音量并恢复 (100%)", action: #selector(toggleBoostVolume), keyEquivalent: "")
+    private let quietModeItem = NSMenuItem(title: "无感温和发声优先 (失败自动增强重试)", action: #selector(toggleQuietMode), keyEquivalent: "")
+    private let boostVolumeItem = NSMenuItem(title: "测位时临时提音并恢复 (媒体播放自动防炸音)", action: #selector(toggleBoostVolume), keyEquivalent: "")
     private let allowUnmuteItem = NSMenuItem(title: "允许测位时自动解除静音", action: #selector(toggleAllowUnmute), keyEquivalent: "")
     private let restoreLayoutItem = NSMenuItem(title: "恢复上次随航布局", action: #selector(restoreLayout), keyEquivalent: "z")
 
+    private func boolPref(_ key: String, default defaultValue: Bool = true) -> Bool {
+        if UserDefaults.standard.object(forKey: key) == nil {
+            return defaultValue
+        }
+        return UserDefaults.standard.bool(forKey: key)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.title = "📡"
+        statusItem.button?.title = "🦇"
 
         let menu = NSMenu()
         statusMenuItem.isEnabled = false
@@ -38,20 +51,29 @@ final class MenuBarController: NSObject, NSApplicationDelegate, CompanionServerD
 
         menu.addItem(.separator())
 
+        server.autoArrangeSidecar = boolPref(Self.defaultsAutoArrangeKey, default: true)
+        server.quietModeFirst = boolPref(Self.defaultsQuietModeKey, default: true)
+        server.boostVolumeOnMeasure = boolPref(Self.defaultsBoostVolumeKey, default: true)
+        server.allowUnmuteOnMeasure = boolPref(Self.defaultsAllowUnmuteKey, default: true)
+
         autoArrangeItem.target = self
-        autoArrangeItem.state = .on
+        autoArrangeItem.state = server.autoArrangeSidecar ? .on : .off
         menu.addItem(autoArrangeItem)
 
+        quietModeItem.target = self
+        quietModeItem.state = server.quietModeFirst ? .on : .off
+        menu.addItem(quietModeItem)
+
         boostVolumeItem.target = self
-        boostVolumeItem.state = .on
+        boostVolumeItem.state = server.boostVolumeOnMeasure ? .on : .off
         menu.addItem(boostVolumeItem)
 
         allowUnmuteItem.target = self
-        allowUnmuteItem.state = .on
+        allowUnmuteItem.state = server.allowUnmuteOnMeasure ? .on : .off
         menu.addItem(allowUnmuteItem)
 
         menu.addItem(.separator())
-        let quitItem = NSMenuItem(title: "退出 UltraSidecar", action: #selector(quitApp), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "退出 Bat (UltraSidecar)", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
@@ -79,16 +101,25 @@ final class MenuBarController: NSObject, NSApplicationDelegate, CompanionServerD
 
     @objc private func toggleAutoArrange() {
         server.autoArrangeSidecar.toggle()
+        UserDefaults.standard.set(server.autoArrangeSidecar, forKey: Self.defaultsAutoArrangeKey)
         autoArrangeItem.state = server.autoArrangeSidecar ? .on : .off
+    }
+
+    @objc private func toggleQuietMode() {
+        server.quietModeFirst.toggle()
+        UserDefaults.standard.set(server.quietModeFirst, forKey: Self.defaultsQuietModeKey)
+        quietModeItem.state = server.quietModeFirst ? .on : .off
     }
 
     @objc private func toggleBoostVolume() {
         server.boostVolumeOnMeasure.toggle()
+        UserDefaults.standard.set(server.boostVolumeOnMeasure, forKey: Self.defaultsBoostVolumeKey)
         boostVolumeItem.state = server.boostVolumeOnMeasure ? .on : .off
     }
 
     @objc private func toggleAllowUnmute() {
         server.allowUnmuteOnMeasure.toggle()
+        UserDefaults.standard.set(server.allowUnmuteOnMeasure, forKey: Self.defaultsAllowUnmuteKey)
         allowUnmuteItem.state = server.allowUnmuteOnMeasure ? .on : .off
     }
 
@@ -114,19 +145,19 @@ final class MenuBarController: NSObject, NSApplicationDelegate, CompanionServerD
             let label: String
             switch result.position {
             case .left:
-                statusItem.button?.title = "📡⬅️"
+                statusItem.button?.title = "🦇⬅️"
                 label = "左侧"
             case .right:
-                statusItem.button?.title = "📡➡️"
+                statusItem.button?.title = "🦇➡️"
                 label = "右侧"
             case .top:
-                statusItem.button?.title = "📡⬆️"
+                statusItem.button?.title = "🦇⬆️"
                 label = "正上方"
             case .bottom, .center:
-                statusItem.button?.title = "📡⬇️"
+                statusItem.button?.title = "🦇⬇️"
                 label = result.position == .bottom ? "正下方" : "居中"
             case .uncertain:
-                statusItem.button?.title = "📡⚠️"
+                statusItem.button?.title = "🦇⚠️"
                 label = "不确定"
             }
             let vTag: String

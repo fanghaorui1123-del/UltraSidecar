@@ -13,10 +13,12 @@ public enum WireProtocol {
     public static let maxPayloadBytes = 4 * 1024 * 1024
 
     public static let defaultSampleRate: Double = 48_000.0
-    public static let defaultCaptureDurationSeconds: TimeInterval = 1.20
-    public static let defaultEmitDelayMs: Int = 120
+    public static let defaultCaptureDurationSeconds: TimeInterval = 0.80
+    public static let defaultEmitDelayMs: Int = 60
     public static let defaultTargetVolume: Float = 1.0
     public static let defaultEmitGain: Float = 0.90
+    public static let quietTargetVolume: Float = 0.70
+    public static let quietEmitGain: Float = 0.75
 }
 
 public enum MessageType: String, Codable, Sendable, Equatable {
@@ -25,6 +27,7 @@ public enum MessageType: String, Codable, Sendable, Equatable {
     case analyzePCM = "analyze_pcm"
     case measureResult = "measure_result"
     case remoteTrigger = "remote_trigger"
+    case clientStatus = "client_status"
 }
 
 public enum DetectedPosition: String, Codable, Sendable, Equatable {
@@ -91,6 +94,7 @@ public struct TriggerEmitMessage: WireMessage {
     public let boostVolume: Bool
     public let targetVolume: Double
     public let gain: Double
+    public let preferQuietEmit: Bool?
     public let payloadBytes: Int
 
     public init(
@@ -99,6 +103,7 @@ public struct TriggerEmitMessage: WireMessage {
         boostVolume: Bool = true,
         targetVolume: Double = Double(WireProtocol.defaultTargetVolume),
         gain: Double = Double(WireProtocol.defaultEmitGain),
+        preferQuietEmit: Bool? = nil,
         payloadBytes: Int = 0
     ) {
         self.type = .triggerEmit
@@ -107,6 +112,25 @@ public struct TriggerEmitMessage: WireMessage {
         self.boostVolume = boostVolume
         self.targetVolume = targetVolume
         self.gain = gain
+        self.preferQuietEmit = preferQuietEmit
+        self.payloadBytes = payloadBytes
+    }
+}
+
+public struct ClientStatusMessage: WireMessage {
+    public let type: MessageType
+    public let appState: String
+    public let wantsSidecarCheck: Bool
+    public let payloadBytes: Int
+
+    public init(
+        appState: String,
+        wantsSidecarCheck: Bool = true,
+        payloadBytes: Int = 0
+    ) {
+        self.type = .clientStatus
+        self.appState = appState
+        self.wantsSidecarCheck = wantsSidecarCheck
         self.payloadBytes = payloadBytes
     }
 }
@@ -220,10 +244,21 @@ public struct MeasureResultMessage: WireMessage {
 
 public struct RemoteTriggerMessage: WireMessage {
     public let type: MessageType
+    public let triggerReason: String?
+    public let sidecarActive: Bool?
+    public let preferQuietEmit: Bool?
     public let payloadBytes: Int
 
-    public init(payloadBytes: Int = 0) {
+    public init(
+        triggerReason: String? = nil,
+        sidecarActive: Bool? = nil,
+        preferQuietEmit: Bool? = nil,
+        payloadBytes: Int = 0
+    ) {
         self.type = .remoteTrigger
+        self.triggerReason = triggerReason
+        self.sidecarActive = sidecarActive
+        self.preferQuietEmit = preferQuietEmit
         self.payloadBytes = payloadBytes
     }
 }
@@ -239,6 +274,7 @@ public enum MacToIPadMessage: Sendable, Equatable {
 public enum IPadToMacMessage: Sendable, Equatable {
     case triggerEmit(TriggerEmitMessage)
     case analyzePCM(AnalyzePCMMessage, pcmData: Data)
+    case clientStatus(ClientStatusMessage)
 }
 
 // MARK: - Framing & Codec
@@ -385,7 +421,7 @@ public enum WireCodec {
             return .measureResult(try decodeHeader(MeasureResultMessage.self, from: frame.headerData))
         case .remoteTrigger:
             return .remoteTrigger(try decodeHeader(RemoteTriggerMessage.self, from: frame.headerData))
-        case .triggerEmit, .analyzePCM:
+        case .triggerEmit, .analyzePCM, .clientStatus:
             throw WireProtocolError.unexpectedMessageType(envelope.type)
         }
     }
@@ -395,6 +431,8 @@ public enum WireCodec {
         switch envelope.type {
         case .triggerEmit:
             return .triggerEmit(try decodeHeader(TriggerEmitMessage.self, from: frame.headerData))
+        case .clientStatus:
+            return .clientStatus(try decodeHeader(ClientStatusMessage.self, from: frame.headerData))
         case .analyzePCM:
             let message = try decodeHeader(AnalyzePCMMessage.self, from: frame.headerData)
             guard message.payloadBytes == frame.payload.count else {

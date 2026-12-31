@@ -19,7 +19,11 @@ public struct TDOAAnalyzer: Sendable {
         guard !signal.isEmpty, sampleRate >= 40_000, sampleRate <= 96_000 else {
             return emptyResult(sampleRate: sampleRate, vertical: vertical, pitchDeg: pitchDeg, altitudeDeltaM: altitudeDeltaM)
         }
-        let cleanSignal = signal.map { $0.isFinite ? $0 : 0.0 }
+        var cleanSignal = [Float](repeating: 0, count: signal.count)
+        for i in 0..<signal.count {
+            let v = signal[i]
+            cleanSignal[i] = v.isFinite ? v : 0.0
+        }
 
         let ref = AcousticSignalGenerator.applyHammingWindow(
             AcousticSignalGenerator.generateChirp(sampleRate: sampleRate)
@@ -144,28 +148,54 @@ public struct TDOAAnalyzer: Sendable {
             )
         }
 
-        let sorted = validDeltas.sorted()
-        let medianDelta: Double
-        if sorted.count % 2 == 0 {
-            medianDelta = 0.5 * (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2])
-        } else {
-            medianDelta = sorted[sorted.count / 2]
+        let maxSpreadSamples = max(1.0, (AcousticConfig.maxPairSpreadMs / 1000.0) * sampleRate)
+
+        // Build indexed valid pairs sorted by deltaSamples so that if 1 of 3 pulses suffered a
+        // multipath reflection hop (causing 3-pair max-min > maxSpreadSamples while 2 of 3 pairs
+        // agree tightly within maxSpreadSamples), we retain the 2-of-3 consensus instead of
+        // falsely discarding a high-SNR 3/3 capture as `.uncertain`.
+        var indexedValid: [(delta: Double, snrL: Double, snrR: Double)] = []
+        indexedValid.reserveCapacity(validDeltas.count)
+        for idx in 0..<validDeltas.count {
+            indexedValid.append((validDeltas[idx], validSnrL[idx], validSnrR[idx]))
         }
-        let spread = sorted.last! - sorted.first!
+        indexedValid.sort { $0.delta < $1.delta }
+
+        var consensus = indexedValid
+        if indexedValid.count == 3 {
+            let fullSpread = indexedValid[2].delta - indexedValid[0].delta
+            if fullSpread > maxSpreadSamples {
+                let lowSpread = indexedValid[1].delta - indexedValid[0].delta
+                let highSpread = indexedValid[2].delta - indexedValid[1].delta
+                if lowSpread <= highSpread && lowSpread <= maxSpreadSamples {
+                    consensus = [indexedValid[0], indexedValid[1]]
+                } else if highSpread < lowSpread && highSpread <= maxSpreadSamples {
+                    consensus = [indexedValid[1], indexedValid[2]]
+                }
+            }
+        }
+
+        let medianDelta: Double
+        if consensus.count % 2 == 0 {
+            medianDelta = 0.5 * (consensus[consensus.count / 2 - 1].delta + consensus[consensus.count / 2].delta)
+        } else {
+            medianDelta = consensus[consensus.count / 2].delta
+        }
+        let spread = consensus.last!.delta - consensus.first!.delta
         let deltaMs = (medianDelta / sampleRate) * 1000.0
         let pathDiffCm = (deltaMs / 1000.0) * 34_300.0
-        let avgSnrL = validSnrL.reduce(0, +) / Double(validSnrL.count)
-        let avgSnrR = validSnrR.reduce(0, +) / Double(validSnrR.count)
+        let avgSnrL = consensus.reduce(0.0) { $0 + $1.snrL } / Double(consensus.count)
+        let avgSnrR = consensus.reduce(0.0) { $0 + $1.snrR } / Double(consensus.count)
 
-        let pairScore = Double(validDeltas.count) / Double(AcousticConfig.pairCount)
-        let maxSpreadSamples = max(1.0, (AcousticConfig.maxPairSpreadMs / 1000.0) * sampleRate)
+        let effectiveValidCount = consensus.count
+        let pairScore = Double(effectiveValidCount) / Double(AcousticConfig.pairCount)
         // Single pair provides zero inter-pair consistency evidence
-        let consistencyScore = validDeltas.count >= 2 ? max(0.0, 1.0 - (spread / maxSpreadSamples)) : 0.0
+        let consistencyScore = effectiveValidCount >= 2 ? max(0.0, 1.0 - (spread / maxSpreadSamples)) : 0.0
         let snrScore = min(1.0, min(avgSnrL, avgSnrR) / 25.0)
         var confidence = max(0.0, min(1.0, 0.4 * pairScore + 0.35 * consistencyScore + 0.25 * snrScore))
 
         let position: RelativePosition
-        if validDeltas.count < 2 || spread > maxSpreadSamples {
+        if effectiveValidCount < 2 || spread > maxSpreadSamples {
             position = .uncertain
             confidence = min(confidence, 0.49)
         } else if deltaMs < -AcousticConfig.centerThresholdMs {
@@ -195,7 +225,7 @@ public struct TDOAAnalyzer: Sendable {
             pathDiffCm: (pathDiffCm * 100).rounded() / 100,
             snrLeft: (avgSnrL * 10).rounded() / 10,
             snrRight: (avgSnrR * 10).rounded() / 10,
-            validPairs: validDeltas.count,
+            validPairs: effectiveValidCount,
             sampleRate: sampleRate,
             pairs: pairResults,
             verticalPosition: vertical.position,
@@ -342,14 +372,16 @@ public struct TDOAAnalyzer: Sendable {
         }
 
         var envelope = [Float](repeating: 0, count: signal.count)
-        let invN = 1.0 / Float(n)
+        var invN = 1.0 / Float(n)
         outReal.withUnsafeMutableBufferPointer { orPtr in
             outImag.withUnsafeMutableBufferPointer { oiPtr in
                 var outSplit = DSPSplitComplex(realp: orPtr.baseAddress!, imagp: oiPtr.baseAddress!)
                 vDSP_fft_zip(fftSetup, &outSplit, 1, log2n, FFTDirection(kFFTDirection_Inverse))
 
-                for i in 0..<signal.count {
-                    envelope[i] = hypotf(orPtr[i] * invN, oiPtr[i] * invN)
+                let count = vDSP_Length(signal.count)
+                envelope.withUnsafeMutableBufferPointer { envPtr in
+                    vDSP_vdist(orPtr.baseAddress!, 1, oiPtr.baseAddress!, 1, envPtr.baseAddress!, 1, count)
+                    vDSP_vsmul(envPtr.baseAddress!, 1, &invN, envPtr.baseAddress!, 1, count)
                 }
             }
         }

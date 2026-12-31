@@ -24,6 +24,9 @@ cp "$SCRIPT_DIR/MacApp/.build/release/UltraSidecarMac" "$APP_DEST/Contents/MacOS
 cp "$SCRIPT_DIR/MacApp/.build/release/UltraSidecarCLI" "$APP_DEST/Contents/MacOS/UltraSidecarCLI"
 cp "$SCRIPT_DIR/prototype/server.py" "$APP_DEST/Contents/Resources/web-bridge/server.py"
 cp "$SCRIPT_DIR/prototype/web/index.html" "$APP_DEST/Contents/Resources/web-bridge/web/index.html"
+if [ -f "$SCRIPT_DIR/website/assets/app-icon.icns" ]; then
+    cp "$SCRIPT_DIR/website/assets/app-icon.icns" "$APP_DEST/Contents/Resources/AppIcon.icns"
+fi
 chmod +x "$APP_DEST/Contents/MacOS/UltraSidecarMac" \
          "$APP_DEST/Contents/MacOS/UltraSidecarCLI" \
          "$APP_DEST/Contents/Resources/web-bridge/server.py"
@@ -42,9 +45,11 @@ cat > "$APP_DEST/Contents/Info.plist" <<'PLIST'
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>UltraSidecar</string>
+    <string>Bat</string>
     <key>CFBundleDisplayName</key>
-    <string>UltraSidecar</string>
+    <string>Bat</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

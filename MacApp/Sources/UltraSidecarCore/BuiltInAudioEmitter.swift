@@ -137,7 +137,8 @@ public final class BuiltInAudioEmitter: @unchecked Sendable {
         preferBuiltIn: Bool = true,
         boostVolume: Bool = true,
         targetVolume: Float = 1.0,
-        allowUnmute: Bool = true
+        allowUnmute: Bool = true,
+        avoidBlastingActiveAudio: Bool = true
     ) throws -> AudioOutputDevice {
         Self.emitLock.lock()
         defer { Self.emitLock.unlock() }
@@ -155,7 +156,12 @@ public final class BuiltInAudioEmitter: @unchecked Sendable {
         }
 
         let volumeGuard = MacVolumeGuard(deviceID: device.id)
-        return try volumeGuard.withBoostedVolume(enabled: boostVolume, targetVolume: targetVolume, allowUnmute: allowUnmute) {
+        return try volumeGuard.withBoostedVolume(
+            enabled: boostVolume,
+            targetVolume: targetVolume,
+            allowUnmute: allowUnmute,
+            avoidBlastingActiveAudio: avoidBlastingActiveAudio
+        ) {
             if boostVolume {
                 usleep(45_000) // Allow speaker amplifier to settle at boosted volume before burst starts
             }

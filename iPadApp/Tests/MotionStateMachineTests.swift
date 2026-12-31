@@ -348,6 +348,25 @@ private enum SharedTests {
             didRejectOversized = true
         }
         try expect(didRejectOversized, "payload > 4 MiB must throw payloadTooLarge")
+
+        // Sidecar-attached remote_trigger & background client_status round-trip
+        let sidecarTrigger = RemoteTriggerMessage(
+            triggerReason: "sidecar_attached",
+            sidecarActive: true,
+            preferQuietEmit: true
+        )
+        let clientStatus = ClientStatusMessage(appState: "background", wantsSidecarCheck: true)
+        var rtDec = WireFrameDecoder()
+        rtDec.append(try WireCodec.encode(sidecarTrigger))
+        let rtFrames = try rtDec.drainFrames()
+        try expectEqual(rtFrames.count, 1)
+        try expectEqual(try WireCodec.decodeMacMessage(from: rtFrames[0]), .remoteTrigger(sidecarTrigger))
+
+        var csDec = WireFrameDecoder()
+        csDec.append(try WireCodec.encode(clientStatus))
+        let csFrames = try csDec.drainFrames()
+        try expectEqual(csFrames.count, 1)
+        try expectEqual(try WireCodec.decodeIPadMessage(from: csFrames[0]), .clientStatus(clientStatus))
     }
 
     static func testMotionDuringCooldownTriggersFollowUpMeasurement() throws {

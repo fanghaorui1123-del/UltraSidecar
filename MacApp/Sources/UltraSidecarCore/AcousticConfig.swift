@@ -10,13 +10,20 @@ public enum AcousticConfig {
     public static let emitSampleRate: Double = 48_000.0
     public static let chirpF0: Double = 17_800.0
     public static let chirpF1: Double = 19_300.0
-    public static let chirpDuration: Double = 0.065       // 65 ms
-    public static let lrOffsetSeconds: Double = 0.100     // 100 ms exact DAC gap between L and R
-    public static let pairPeriodSeconds: Double = 0.240   // 240 ms between pair starts
-    public static let pairCount: Int = 3                  // 3 L+R pairs -> ~645 ms active burst
-    public static let leadPadSeconds: Double = 0.020
-    public static let tailPadSeconds: Double = 0.040
-    public static let transmitTukeyAlpha: Double = 0.15
+    public static let chirpDuration: Double = 0.045       // 45 ms (BT = 67.5 -> >18 dB pulse compression)
+    public static let lrOffsetSeconds: Double = 0.075     // 75 ms exact DAC gap between L and R (>30ms decay margin)
+    public static let pairPeriodSeconds: Double = 0.165   // 165 ms between pair starts
+    public static let pairCount: Int = 3                  // 3 L+R pairs -> ~480 ms active burst (35% faster)
+    public static let leadPadSeconds: Double = 0.015
+    public static let tailPadSeconds: Double = 0.030
+    /// Smooth 28% Tukey cosine taper (~6.3 ms ramps) suppresses audible speaker click/pop splatter below 16 kHz.
+    public static let transmitTukeyAlpha: Double = 0.28
+
+    /// Adaptive gentle volume/gain tiers for near-imperceptible automatic measurements; retries escalate to full boost.
+    public static let whisperTargetVolume: Float = 0.55
+    public static let whisperEmitGain: Float = 0.65
+    public static let quietTargetVolume: Float = 0.70
+    public static let quietEmitGain: Float = 0.75
 
     public static let centerThresholdMs: Double = 0.125   // ~6 samples at 48kHz (~4.3 cm path diff)
     public static let maxPairSpreadMs: Double = 0.25      // ~12 samples at 48kHz (~8.6 cm max inter-pair spread)

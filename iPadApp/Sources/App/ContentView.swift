@@ -46,7 +46,7 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity)
             }
             .background(Color(.systemGroupedBackground))
-            .navigationTitle("UltraSidecar")
+            .navigationTitle("Bat")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -537,6 +537,18 @@ private struct ControlsCard: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("运行设置")
                 .font(.headline)
+
+            Toggle(isOn: $client.autoSidecarAttachEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("随航投屏接入自动测位")
+                        .font(.subheadline.weight(.medium))
+                    Text("Mac 开启随航投屏至本机后，立即在后台无感测位并排屏")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Divider()
 
             Toggle(isOn: $client.autoIMUTriggerEnabled) {
                 VStack(alignment: .leading, spacing: 2) {

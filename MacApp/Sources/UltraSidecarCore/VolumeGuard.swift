@@ -20,20 +20,62 @@ public final class MacVolumeGuard: @unchecked Sendable {
         self.deviceID = deviceID
     }
 
+    /// Maximum volume target allowed when another application is actively playing media on this speaker,
+    /// preventing music/video from suddenly blasting at 100% during seamless background measurements.
+    public static let activeMediaMaxBoostVolume: Float32 = 0.35
+
+    /// Pure helper for computing effective target boost volume (unit-testable without hardware).
+    public static func effectiveBoostTarget(
+        requestedTarget: Float32,
+        otherAudioActive: Bool,
+        avoidBlastingActiveAudio: Bool = true
+    ) -> (target: Float32, allowUnmute: Bool) {
+        let clamped = max(0.05, min(1.0, requestedTarget))
+        if avoidBlastingActiveAudio && otherAudioActive {
+            return (min(clamped, activeMediaMaxBoostVolume), false)
+        }
+        return (clamped, true)
+    }
+
+    /// Queries CoreAudio to check if any process is currently rendering audio to `deviceID`.
+    /// Call this BEFORE starting our own `AVAudioEngine` so we only detect external media playback.
+    public func isDeviceRunningSomewhere() -> Bool {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectHasProperty(deviceID, &addr) else { return false }
+        var running: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &running) == noErr else {
+            return false
+        }
+        return running != 0
+    }
+
     /// Executes `body` while the target audio device is raised to at least `targetVolume`
     /// (and unmuted when `allowUnmute` is true).
+    /// When `avoidBlastingActiveAudio` is true and another app is currently playing audio on the
+    /// speaker, master volume lift is capped so active music/video is never suddenly blasted.
     /// Original mute & volume settings are always restored before returning.
     public func withBoostedVolume<T>(
         enabled: Bool,
         targetVolume: Float32 = 1.0,
         allowUnmute: Bool = true,
+        avoidBlastingActiveAudio: Bool = true,
         body: () throws -> T
     ) rethrows -> T {
         guard enabled else {
             return try body()
         }
-        let clamped = max(0.05, min(1.0, targetVolume))
-        captureAndBoost(to: clamped, allowUnmute: allowUnmute)
+        let otherPlaying = avoidBlastingActiveAudio ? isDeviceRunningSomewhere() : false
+        let policy = Self.effectiveBoostTarget(
+            requestedTarget: targetVolume,
+            otherAudioActive: otherPlaying,
+            avoidBlastingActiveAudio: avoidBlastingActiveAudio
+        )
+        captureAndBoost(to: policy.target, allowUnmute: allowUnmute && policy.allowUnmute)
         defer { restore() }
         return try body()
     }

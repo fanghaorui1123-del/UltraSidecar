@@ -36,6 +36,7 @@ public enum ConnectionState: Equatable, Sendable {
 public enum TriggerReason: String, Sendable {
     case manual = "手动触发"
     case imu = "IMU 自动触发"
+    case sidecarAttached = "随航接入自动触发"
     case remoteTrigger = "Mac 远程触发"
 }
 
@@ -84,21 +85,51 @@ public final class MacCompanionClient: ObservableObject {
     @Published public private(set) var lastMacDeviceName: String?
     @Published public private(set) var lastErrorMessage: String?
 
+    private static let defaultsAutoIMUKey = "ultrasidecar.ipad.autoIMU"
+    private static let defaultsAutoSidecarKey = "ultrasidecar.ipad.autoSidecarAttach"
+    private static let defaultsKeepAliveKey = "ultrasidecar.ipad.keepAlive"
+    private static let defaultsRemoteTriggerKey = "ultrasidecar.ipad.remoteTrigger"
+    private static let defaultsVolumeBoostKey = "ultrasidecar.ipad.volumeBoost"
+    private static let defaultsTargetVolumeKey = "ultrasidecar.ipad.targetVolume"
+
     @Published public var autoIMUTriggerEnabled = true {
         didSet {
+            UserDefaults.standard.set(autoIMUTriggerEnabled, forKey: Self.defaultsAutoIMUKey)
             syncMotionTriggerState()
+        }
+    }
+
+    /// Automatically runs a background ultrasonic position check as soon as Mac starts Sidecar projection onto this iPad.
+    @Published public var autoSidecarAttachEnabled = true {
+        didSet {
+            UserDefaults.standard.set(autoSidecarAttachEnabled, forKey: Self.defaultsAutoSidecarKey)
         }
     }
 
     @Published public var backgroundKeepAliveEnabled = true {
         didSet {
+            UserDefaults.standard.set(backgroundKeepAliveEnabled, forKey: Self.defaultsKeepAliveKey)
             recorder.backgroundKeepAliveEnabled = backgroundKeepAliveEnabled
         }
     }
 
-    @Published public var remoteTriggerEnabled = true
-    @Published public var autoVolumeBoostEnabled = true
-    @Published public var targetVolume: Float = WireProtocol.defaultTargetVolume
+    @Published public var remoteTriggerEnabled = true {
+        didSet {
+            UserDefaults.standard.set(remoteTriggerEnabled, forKey: Self.defaultsRemoteTriggerKey)
+        }
+    }
+
+    @Published public var autoVolumeBoostEnabled = true {
+        didSet {
+            UserDefaults.standard.set(autoVolumeBoostEnabled, forKey: Self.defaultsVolumeBoostKey)
+        }
+    }
+
+    @Published public var targetVolume: Float = WireProtocol.defaultTargetVolume {
+        didSet {
+            UserDefaults.standard.set(targetVolume, forKey: Self.defaultsTargetVolumeKey)
+        }
+    }
 
     public let volumeGuard: VolumeAndGainGuard
     public let recorder: UltrasonicRecorder
@@ -107,15 +138,21 @@ public final class MacCompanionClient: ObservableObject {
     private static let connectTimeoutSeconds: TimeInterval = 8.0
     private var browser: NWBrowser?
     private var connection: NWConnection?
+    private var pathMonitor: NWPathMonitor?
+    private var lastPathSignature: String?
     private var frameDecoder = WireFrameDecoder()
     private var activeEndpoint: NWEndpoint?
     private var lastDiscoveredEndpoint: NWEndpoint?
     private var reconnectTask: Task<Void, Never>?
     private var connectTimeoutTask: Task<Void, Never>?
+    private var backgroundCheckTask: Task<Void, Never>?
     private var activeMeasurementID: String?
     private var isStarted = false
     #if os(iOS)
     private var activeBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    private var statusProbeBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    nonisolated(unsafe) private var didEnterBackgroundObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var didBecomeActiveObserver: NSObjectProtocol?
     #endif
 
     private var emitAckContinuation: CheckedContinuation<EmitAckMessage, Error>?
@@ -130,7 +167,36 @@ public final class MacCompanionClient: ObservableObject {
     ) {
         self.volumeGuard = volumeGuard ?? VolumeAndGainGuard()
         self.recorder = recorder ?? UltrasonicRecorder()
-        self.motionTrigger = motionTrigger ?? MotionTrigger()
+        self.motionTrigger = motionTrigger ?? MotionTrigger(
+            config: MotionConfig(
+                settleDuration: 0.75,
+                cooldownDuration: 2.00
+            )
+        )
+
+        // Restore persisted user settings if previously customized
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: Self.defaultsAutoIMUKey) != nil {
+            self.autoIMUTriggerEnabled = defaults.bool(forKey: Self.defaultsAutoIMUKey)
+        }
+        if defaults.object(forKey: Self.defaultsAutoSidecarKey) != nil {
+            self.autoSidecarAttachEnabled = defaults.bool(forKey: Self.defaultsAutoSidecarKey)
+        }
+        if defaults.object(forKey: Self.defaultsKeepAliveKey) != nil {
+            self.backgroundKeepAliveEnabled = defaults.bool(forKey: Self.defaultsKeepAliveKey)
+        }
+        if defaults.object(forKey: Self.defaultsRemoteTriggerKey) != nil {
+            self.remoteTriggerEnabled = defaults.bool(forKey: Self.defaultsRemoteTriggerKey)
+        }
+        if defaults.object(forKey: Self.defaultsVolumeBoostKey) != nil {
+            self.autoVolumeBoostEnabled = defaults.bool(forKey: Self.defaultsVolumeBoostKey)
+        }
+        if defaults.object(forKey: Self.defaultsTargetVolumeKey) != nil {
+            let savedVol = defaults.float(forKey: Self.defaultsTargetVolumeKey)
+            if savedVol >= 0.05 && savedVol <= 1.0 {
+                self.targetVolume = savedVol
+            }
+        }
 
         self.recorder.backgroundKeepAliveEnabled = self.backgroundKeepAliveEnabled
         self.motionTrigger.onSettledContext = { [weak self] ctx in
@@ -140,10 +206,25 @@ public final class MacCompanionClient: ObservableObject {
                     yawDeltaDeg: ctx.yawDeltaDeg,
                     pitchDeg: ctx.pitchDeg,
                     altitudeDeltaM: ctx.altitudeDeltaM,
-                    reason: .imu
+                    reason: .imu,
+                    preferQuietEmit: true
                 )
             }
         }
+        #if os(iOS)
+        installAppLifecycleObservers()
+        #endif
+    }
+
+    deinit {
+        #if os(iOS)
+        if let didEnterBackgroundObserver {
+            NotificationCenter.default.removeObserver(didEnterBackgroundObserver)
+        }
+        if let didBecomeActiveObserver {
+            NotificationCenter.default.removeObserver(didBecomeActiveObserver)
+        }
+        #endif
     }
 
     public func start() {
@@ -154,11 +235,16 @@ public final class MacCompanionClient: ObservableObject {
         recorder.backgroundKeepAliveEnabled = backgroundKeepAliveEnabled
         recorder.applyKeepAlivePreference()
         syncMotionTriggerState()
+        startPathMonitor()
         startBrowsing()
     }
 
     public func stop() {
         isStarted = false
+        backgroundCheckTask?.cancel()
+        backgroundCheckTask = nil
+        pathMonitor?.cancel()
+        pathMonitor = nil
         reconnectTask?.cancel()
         reconnectTask = nil
         connectTimeoutTask?.cancel()
@@ -216,7 +302,8 @@ public final class MacCompanionClient: ObservableObject {
         yawDeltaDeg: Double = 0.0,
         pitchDeg: Double? = nil,
         altitudeDeltaM: Double? = nil,
-        reason: TriggerReason = .manual
+        reason: TriggerReason = .manual,
+        preferQuietEmit: Bool? = nil
     ) async {
         guard connectionState.isConnected else {
             if reason == .manual {
@@ -226,12 +313,14 @@ public final class MacCompanionClient: ObservableObject {
         }
         guard !isMeasuring else { return }
 
+        let quiet = preferQuietEmit ?? (reason == .imu || reason == .sidecarAttached)
         do {
             _ = try await runMeasurement(
                 yawDeltaDeg: yawDeltaDeg,
                 pitchDeg: pitchDeg ?? motionTrigger.pitchDeg,
                 altitudeDeltaM: altitudeDeltaM,
-                reason: reason
+                reason: reason,
+                preferQuietEmit: quiet
             )
         } catch is CancellationError {
             lastErrorMessage = "测位已取消"
@@ -247,7 +336,8 @@ public final class MacCompanionClient: ObservableObject {
         yawDeltaDeg: Double = 0.0,
         pitchDeg: Double? = nil,
         altitudeDeltaM: Double? = nil,
-        reason: TriggerReason = .manual
+        reason: TriggerReason = .manual,
+        preferQuietEmit: Bool = false
     ) async throws -> MeasureResultMessage {
         guard connectionState.isConnected else {
             throw CompanionClientError.notConnected
@@ -304,12 +394,15 @@ public final class MacCompanionClient: ObservableObject {
 
             do {
                 measuringStage = "通知 Mac 发声"
+                let effectiveTargetVol = preferQuietEmit ? min(targetVol, WireProtocol.quietTargetVolume) : targetVol
+                let effectiveGain = preferQuietEmit ? WireProtocol.quietEmitGain : WireProtocol.defaultEmitGain
                 let trigger = TriggerEmitMessage(
                     measurementID: measurementID,
                     delayMs: WireProtocol.defaultEmitDelayMs,
                     boostVolume: boostEnabled,
-                    targetVolume: Double(targetVol),
-                    gain: Double(WireProtocol.defaultEmitGain),
+                    targetVolume: Double(effectiveTargetVol),
+                    gain: Double(effectiveGain),
+                    preferQuietEmit: preferQuietEmit,
                     payloadBytes: 0
                 )
                 let triggerData = try WireCodec.encode(trigger)
@@ -357,7 +450,115 @@ public final class MacCompanionClient: ObservableObject {
         return record.result
     }
 
-    // MARK: - Bonjour & TCP Lifecycle
+    // MARK: - Bonjour, Path Monitor & Background Projection Detection
+
+    private static func makeTCPParameters() -> NWParameters {
+        let tcpOptions = NWProtocolTCP.Options()
+        tcpOptions.noDelay = true
+        tcpOptions.enableKeepalive = true
+        tcpOptions.keepaliveIdle = 3
+        tcpOptions.keepaliveInterval = 2
+        tcpOptions.keepaliveCount = 3
+        let parameters = NWParameters(tls: nil, tcp: tcpOptions)
+        parameters.includePeerToPeer = true
+        return parameters
+    }
+
+    private func startPathMonitor() {
+        pathMonitor?.cancel()
+        let monitor = NWPathMonitor()
+        pathMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self] path in
+            let sig = "\(path.status)-\(path.availableInterfaces.map(\.name).joined(separator: ","))"
+            Task { @MainActor [weak self] in
+                guard let self, self.isStarted else { return }
+                let changed = (self.lastPathSignature != nil && self.lastPathSignature != sig)
+                self.lastPathSignature = sig
+                guard path.status == .satisfied else { return }
+                // When Sidecar brings up awdl0 or Wi-Fi changes while disconnected, recover immediately
+                if changed && !self.connectionState.isConnected {
+                    self.reconnectNow()
+                }
+            }
+        }
+        monitor.start(queue: .main)
+    }
+
+    #if os(iOS)
+    private func installAppLifecycleObservers() {
+        didEnterBackgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleAppDidEnterBackground()
+            }
+        }
+
+        didBecomeActiveObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isStarted else { return }
+                if !self.connectionState.isConnected {
+                    self.reconnectNow()
+                }
+            }
+        }
+    }
+
+    /// When MacBook starts Sidecar projection to this iPad, iPadOS pushes our app into the background
+    /// and brings up the Continuity display receiver (often switching network route from en0 to awdl0).
+    /// We immediately verify our TCP link and send a lightweight `client_status` probe so Mac triggers
+    /// seamless Sidecar auto-positioning right away.
+    private func handleAppDidEnterBackground() {
+        guard isStarted, autoSidecarAttachEnabled else { return }
+
+        if statusProbeBackgroundTaskID != .invalid {
+            UIApplication.shared.endBackgroundTask(statusProbeBackgroundTaskID)
+            statusProbeBackgroundTaskID = .invalid
+        }
+        statusProbeBackgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "UltraSidecarAttachCheck") { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.statusProbeBackgroundTaskID != .invalid else { return }
+                let id = self.statusProbeBackgroundTaskID
+                self.statusProbeBackgroundTaskID = .invalid
+                UIApplication.shared.endBackgroundTask(id)
+            }
+        }
+
+        backgroundCheckTask?.cancel()
+        backgroundCheckTask = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.statusProbeBackgroundTaskID != .invalid {
+                    let id = self.statusProbeBackgroundTaskID
+                    self.statusProbeBackgroundTaskID = .invalid
+                    UIApplication.shared.endBackgroundTask(id)
+                }
+            }
+            // Wait 0.55s for Sidecar display registration & awdl0 handover to settle on Mac.
+            try? await Task.sleep(for: .milliseconds(550))
+            guard !Task.isCancelled, let self, self.isStarted, self.autoSidecarAttachEnabled else { return }
+
+            if !self.connectionState.isConnected {
+                self.reconnectNow()
+                return
+            }
+            do {
+                let probe = ClientStatusMessage(appState: "background", wantsSidecarCheck: true)
+                let frame = try WireCodec.encode(probe)
+                try await self.sendFrame(frame)
+            } catch {
+                // Socket died silently during en0 -> awdl0 transition; reconnect immediately so Mac's
+                // pending Sidecar auto-measure catches up on the new connection!
+                self.reconnectNow()
+            }
+        }
+    }
+    #endif
 
     private func syncMotionTriggerState() {
         if isStarted && autoIMUTriggerEnabled {
@@ -375,8 +576,7 @@ public final class MacCompanionClient: ObservableObject {
             connectionState = .searching
         }
 
-        let parameters = NWParameters.tcp
-        parameters.includePeerToPeer = true
+        let parameters = Self.makeTCPParameters()
         let descriptor = NWBrowser.Descriptor.bonjour(
             type: WireProtocol.bonjourServiceType,
             domain: WireProtocol.bonjourDomain
@@ -439,8 +639,7 @@ public final class MacCompanionClient: ObservableObject {
         activeEndpoint = endpoint
         frameDecoder.reset()
 
-        let parameters = NWParameters.tcp
-        parameters.includePeerToPeer = true
+        let parameters = Self.makeTCPParameters()
         let connection = NWConnection(to: endpoint, using: parameters)
         self.connection = connection
 
@@ -477,6 +676,16 @@ public final class MacCompanionClient: ObservableObject {
                     self.connectionState = .connected(displayName)
                     self.lastErrorMessage = nil
                     self.receiveLoop(on: connection)
+                    #if os(iOS)
+                    if UIApplication.shared.applicationState != .active && self.autoSidecarAttachEnabled {
+                        Task { @MainActor [weak self] in
+                            guard let self, self.connectionState.isConnected else { return }
+                            if let frame = try? WireCodec.encode(ClientStatusMessage(appState: "background", wantsSidecarCheck: true)) {
+                                try? await self.sendFrame(frame)
+                            }
+                        }
+                    }
+                    #endif
                 case .waiting(let error):
                     self.connectionState = .connecting("\(displayName) (\(error.localizedDescription))")
                 case .failed(let error):
@@ -585,11 +794,24 @@ public final class MacCompanionClient: ObservableObject {
                     continuation.resume(returning: result)
                 }
 
-            case .remoteTrigger:
-                guard remoteTriggerEnabled else { return }
+            case .remoteTrigger(let msg):
+                let isSidecarAttach = (msg.triggerReason == "sidecar_attached")
+                if isSidecarAttach {
+                    guard autoSidecarAttachEnabled else { return }
+                } else {
+                    guard remoteTriggerEnabled else { return }
+                }
+                let reason: TriggerReason = isSidecarAttach ? .sidecarAttached : .remoteTrigger
+                let quiet = msg.preferQuietEmit ?? isSidecarAttach
                 Task { @MainActor [weak self] in
-                    guard let self, self.remoteTriggerEnabled else { return }
-                    await self.triggerMeasurementIfReady(yawDeltaDeg: 0.0, reason: .remoteTrigger)
+                    guard let self else { return }
+                    if isSidecarAttach && !self.autoSidecarAttachEnabled { return }
+                    if !isSidecarAttach && !self.remoteTriggerEnabled { return }
+                    await self.triggerMeasurementIfReady(
+                        yawDeltaDeg: 0.0,
+                        reason: reason,
+                        preferQuietEmit: quiet
+                    )
                 }
             }
         } catch {

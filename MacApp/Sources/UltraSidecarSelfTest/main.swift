@@ -167,6 +167,32 @@ do {
     let badSig: [Float] = [.nan, .infinity, -.infinity, 0.0] + sig
     let badRes = analyzer.analyze(signal: badSig, sampleRate: sr)
     check(badRes.deltaSamples.isFinite && badRes.confidence.isFinite, "Non-finite PCM sanitization")
+
+    // 2-of-3 consensus outlier rejection: 2 pairs at delta = -24, 1 pair corrupted by +18 sample multipath hop (delta = -6)
+    let base2 = base1 + pairPeriod
+    var outlierSig = [Float](repeating: 0, count: 48_000)
+    for i in 0..<chirp.count {
+        outlierSig[base0 + i] += chirp[i] * 0.55
+        outlierSig[base0 + lrOffset + 24 + i] += chirp[i] * 0.55
+        outlierSig[base1 + i] += chirp[i] * 0.55
+        outlierSig[base1 + lrOffset + 24 + i] += chirp[i] * 0.55
+        outlierSig[base2 + i] += chirp[i] * 0.55
+        outlierSig[base2 + lrOffset + 6 + i] += chirp[i] * 0.55
+    }
+    let outlierRes = analyzer.analyze(signal: outlierSig, sampleRate: sr)
+    check(
+        outlierRes.position == .left && outlierRes.validPairs == 2 && abs(outlierRes.deltaSamples - (-24.0)) <= 1.0 && outlierRes.confidence >= 0.60,
+        "2-of-3 outlier rejection: pos=\(outlierRes.position.rawValue) valid=\(outlierRes.validPairs) delta=\(outlierRes.deltaSamples) conf=\(outlierRes.confidence)"
+    )
+
+    // Active-media anti-blast volume policy
+    let quietPolicy = MacVolumeGuard.effectiveBoostTarget(requestedTarget: 1.0, otherAudioActive: true, avoidBlastingActiveAudio: true)
+    let idlePolicy = MacVolumeGuard.effectiveBoostTarget(requestedTarget: 0.70, otherAudioActive: false, avoidBlastingActiveAudio: true)
+    check(
+        quietPolicy.target == MacVolumeGuard.activeMediaMaxBoostVolume && quietPolicy.allowUnmute == false
+            && abs(idlePolicy.target - 0.70) < 1e-5 && idlePolicy.allowUnmute == true,
+        "MacVolumeGuard active-media anti-blast policy"
+    )
 }
 
 // 5. SidecarArranger geometry

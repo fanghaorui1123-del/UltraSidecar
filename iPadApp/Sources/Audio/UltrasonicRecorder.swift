@@ -87,7 +87,8 @@ private final class PCMBufferAccumulator: @unchecked Sendable {
         }
     }
 
-    func append(contentsOf newSamples: [Float], sampleRate: Double = 0) {
+    func appendBuffer(_ ptr: UnsafePointer<Float>, count: Int, sampleRate: Double = 0) {
+        guard count > 0 else { return }
         var callback: (@Sendable ([Float]) -> Void)?
         var result: [Float]?
 
@@ -98,7 +99,8 @@ private final class PCMBufferAccumulator: @unchecked Sendable {
         if !captureCompleted {
             let remaining = targetCount - samples.count
             if remaining > 0 {
-                samples.append(contentsOf: newSamples.prefix(remaining))
+                let toCopy = min(remaining, count)
+                samples.append(contentsOf: UnsafeBufferPointer(start: ptr, count: toCopy))
             }
             if samples.count >= targetCount {
                 captureCompleted = true
@@ -114,6 +116,13 @@ private final class PCMBufferAccumulator: @unchecked Sendable {
 
         if let callback, let result {
             callback(result)
+        }
+    }
+
+    func append(contentsOf newSamples: [Float], sampleRate: Double = 0) {
+        newSamples.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            appendBuffer(base, count: buf.count, sampleRate: sampleRate)
         }
     }
 
@@ -390,13 +399,11 @@ public final class UltrasonicRecorder: ObservableObject {
             guard frameCount > 0 else { return }
 
             let channels = Int(buffer.format.channelCount)
-            var mono = [Float](repeating: 0, count: frameCount)
             if channels == 1 {
-                let ptr = channelData[0]
-                for idx in 0..<frameCount {
-                    mono[idx] = ptr[idx]
-                }
+                // Fast zero-allocation path for standard single-channel built-in iPad mic
+                accumulator.appendBuffer(channelData[0], count: frameCount, sampleRate: sampleRate)
             } else {
+                var mono = [Float](repeating: 0, count: frameCount)
                 let invCount = 1.0 / Float(channels)
                 for idx in 0..<frameCount {
                     var sum: Float = 0
@@ -405,8 +412,8 @@ public final class UltrasonicRecorder: ObservableObject {
                     }
                     mono[idx] = sum * invCount
                 }
+                accumulator.append(contentsOf: mono, sampleRate: sampleRate)
             }
-            accumulator.append(contentsOf: mono, sampleRate: sampleRate)
         }
     }
 
@@ -599,10 +606,8 @@ public final class UltrasonicRecorder: ObservableObject {
         wav.append(contentsOf: "data".utf8)
         appendLE(dataBytes)
 
-        for i in 0..<sampleCount {
-            let sample: Int16 = (i & 1 == 0) ? 1 : -1
-            appendLE(sample)
-        }
+        // Pure digital zero silence so fallback background keep-alive produces zero speaker hiss.
+        wav.append(Data(count: Int(dataBytes)))
         return wav
     }
 
@@ -612,7 +617,7 @@ public final class UltrasonicRecorder: ObservableObject {
             if keepAliveAudioPlayer == nil {
                 let player = try AVAudioPlayer(data: Self.makeKeepAliveWavData())
                 player.numberOfLoops = -1
-                player.volume = 0.02
+                player.volume = 0.0
                 player.prepareToPlay()
                 keepAliveAudioPlayer = player
             }
